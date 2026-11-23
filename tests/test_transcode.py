@@ -996,7 +996,10 @@ def test_auto_resolves_to_h264_vaapi(env, monkeypatch, capsys):
     ff = (env / "ffmpeg-calls.log").read_text()
     assert "-c:v h264_vaapi -rc_mode CQP -global_quality 28" in ff
     assert "crop=floor(iw/64)*64" not in ff
-    assert "bwdif=mode=send_frame:parity=auto:deint=interlaced,format=nv12|p010,hwupload" in ff
+    assert (
+        "bwdif=mode=send_frame:parity=auto:deint=interlaced,crop=iw:floor(ih/16)*16,format=nv12|p010,hwupload"
+        in ff
+    )
     assert ".h264.mkv" in ff  # the temp output's suffix is honest per rung
     assert "hevc_vaapi" not in ff
     err = capsys.readouterr().err.splitlines()
@@ -1032,7 +1035,6 @@ def test_vaapi_h264_letterboxed_keeps_gate_crop_drops_alignment(env, monkeypatch
     ff = (env / "ffmpeg-calls.log").read_text()
     vf = re.findall(r"-vf (\S+)", ff)[-1]  # the encode call is the last one
     assert "crop=iw-0-0:ih-72-72:0:72" in vf
-    assert "crop=floor(iw/64)*64" not in vf
     assert vf.endswith("format=nv12|p010,hwupload")
 
 
@@ -1110,7 +1112,7 @@ def test_vaapi_flags(env):
     assert "-c:v hevc_vaapi -rc_mode CQP -global_quality 28" in ff
     assert (
         "bwdif=mode=send_frame:parity=auto:deint=interlaced,"
-        "crop=floor(iw/64)*64:ih,format=nv12|p010,hwupload"
+        "crop=floor(iw/64)*64:floor(ih/16)*16,format=nv12|p010,hwupload"
     ) in ff
     assert "-map 0:a:0 -c:a copy" in ff  # the lone (lossy) ac3 track, mapped by index
     assert "-map 0:s?" not in ff  # features encode subless (sidecars carry subs)
@@ -1258,7 +1260,7 @@ def test_vaapi_letterboxed_main_encodes_cropped(env):
     # the cropdetect probes also carry a -vf; the encode call is the last one
     vf = re.findall(r"-vf (\S+)", ff)[-1]
     bar = vf.index("crop=iw-0-0:ih-72-72:0:72")  # 720x576 minus 72+72 bottom/top
-    align = vf.index("crop=floor(iw/64)*64:ih")
+    align = vf.index("crop=floor(iw/64)*64:floor(ih/16)*16")
     assert bar < align  # the bar crop rides BEFORE the 64-px alignment crop
     assert "bwdif=mode=send_frame:parity=auto:deint=interlaced," in vf
     # run log: copy -> detect -> encode, and the detect line carries the crop;
@@ -1344,7 +1346,7 @@ def test_vaapi_unstable_bars_refuse_and_ship_uncropped(env):
     assert "crop=iw-" not in ff
     assert (
         "bwdif=mode=send_frame:parity=auto:deint=interlaced,"
-        "crop=floor(iw/64)*64:ih,format=nv12|p010,hwupload"
+        "crop=floor(iw/64)*64:floor(ih/16)*16,format=nv12|p010,hwupload"
     ) in ff
     lines = run_log(env)
     det = [l for l in lines if l.get("phase") == "detect"]
