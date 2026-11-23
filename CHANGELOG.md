@@ -7,6 +7,11 @@ dated heading.
 
 ## Unreleased
 
+- fix: the VAAPI rungs crop the height to 16 as well (`floor(ih/16)*16`), so
+  VCN's padding no longer shows as 8 green rows at the bottom of encodes
+  (ADR 0026). `scripts/fix_green_line.py` scan-finds the green files in the
+  library and re-encodes them (dry-run default, `--apply`; `--all` for a
+  full re-transcode from lossless).
 - feat: `-e auto` resolves a three-rung encoder ladder from a per-profile
   vainfo probe (once per run): HEVC entrypoints → `ffmpeg hevc_vaapi` CQP
   28, H.264-only → `ffmpeg h264_vaapi` QP 28 — a new rung that keeps the

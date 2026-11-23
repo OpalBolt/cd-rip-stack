@@ -657,6 +657,13 @@ def _enc_fail_prefix(encoder: str) -> str:
     return "FAILED handbrake"
 
 
+def _align_crop(codec: str) -> str:
+    """The hardware pads to its alignment and some players show the padding
+    (stretched right edge, green bottom rows) -- ADR 0026: crop to it."""
+    width = "floor(iw/64)*64" if codec == "hevc_vaapi" else "iw"
+    return f"crop={width}:floor(ih/16)*16"
+
+
 def _encode_vaapi(
     src: str,
     out: str,
@@ -674,10 +681,8 @@ def _encode_vaapi(
     transcodes every track to ac3); subtitles stream-copied, bwdif
     deinterlaces only frames marked
     interlaced (progressive passes untouched -- the DVD detelecine/decomb
-    equivalent). Only the HEVC rung crops the width to VCN's 64-pixel
-    alignment -- the hardware's own padding bleeds a stretched right edge
-    (720-wide DVDs pad to 768); an H.264-only box has no such quirk, and
-    height padding rides the conformance window and is left alone.
+    equivalent). Both rungs crop the height to 16 and the HEVC rung also the
+    width to 64 (_align_crop, ADR 0026).
     Process/log discipline mirrors _encode: every line raw-logged as "ffmpeg",
     frame= progress throttled to one a minute, hidden lines replayed on
     failure, rc==0 alone is not success (the output must exist)."""
@@ -706,8 +711,7 @@ def _encode_vaapi(
     if crop:  # the detected bar crop rides BEFORE the 64-px alignment crop
         l, t, r, b = crop
         vf += f"crop=iw-{l}-{r}:ih-{t}-{b}:{l}:{t},"
-    if codec == "hevc_vaapi":
-        vf += "crop=floor(iw/64)*64:ih,"
+    vf += _align_crop(codec) + ","
     vf += "format=nv12|p010,hwupload"
     cmd = [
         ff,

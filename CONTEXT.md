@@ -296,6 +296,10 @@ _Avoid_: scan log, issue log
 What Ctrl+C means everywhere: the child tool is signalled (up to 5 s, then killed), the in-flight partial file is deleted — no partial rip is ever left hanging — completed renamed titles are kept, `rip.jsonl` records `status=interrupted`, and the process exits 130. A second Ctrl+C exits instantly without cleanup; the next run's junk purge sweeps what's left.
 _Avoid_: cancel, abort
 
+**Alignment crop**:
+The crop the hardware encode rungs apply before upload so the frame already matches the encoder's alignment: height to 16 on both rungs, width to 64 on the HEVC rung (ADR 0026). Distinct from the bar crop, which removes black bars and runs first.
+_Avoid_: padding crop, green-line fix
+
 ### The box
 
 **Skive box**:

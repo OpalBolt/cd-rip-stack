@@ -3103,3 +3103,8 @@ def test_ship_overlaps_the_next_encode(env, monkeypatch):
     assert transcode.run_transcode(Args()) == 0
     assert (vid / "library" / "movies" / "One (2001)" / "One (2001).mkv").exists()
     assert sum(1 for l in run_log(env) if l["phase"] == "ship") == 2
+
+
+def test_align_crop_both_rungs():
+    assert transcode._align_crop("hevc_vaapi") == "crop=floor(iw/64)*64:floor(ih/16)*16"
+    assert transcode._align_crop("h264_vaapi") == "crop=iw:floor(ih/16)*16"
