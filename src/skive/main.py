@@ -32,6 +32,12 @@ def cmd_tag(args):
     tag(args)
 
 
+def cmd_file_music(args):
+    from skive.file_music import file_music
+
+    file_music(args)
+
+
 def cmd_sync_sd(args):
     from skive.sync_sd import sync_sd
 
@@ -156,6 +162,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="music source to file (default: cd, other, bandcamp)",
     )
     tag_parser.set_defaults(func=cmd_tag)
+
+    file_music_parser = subparsers.add_parser(
+        "file-music", help="file staged music into the library by its own tags"
+    )
+    file_music_parser.add_argument(
+        "--source",
+        choices=["cd", "bandcamp", "other"],
+        default=None,
+        help="music source to file (default: cd, other, bandcamp)",
+    )
+    file_music_parser.set_defaults(func=cmd_file_music)
 
     sync_sd_parser = subparsers.add_parser("sync-sd", help="sync music library to SD card")
     sync_sd_parser.add_argument(

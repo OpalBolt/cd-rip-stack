@@ -998,6 +998,7 @@ source = { editable = "." }
 dependencies = [
     { name = "beetcamp" },
     { name = "beets" },
+    { name = "mutagen" },
     { name = "pillow" },
     { name = "pylast" },
     { name = "rich" },
@@ -1015,6 +1016,7 @@ dev = [
 requires-dist = [
     { name = "beetcamp" },
     { name = "beets" },
+    { name = "mutagen" },
     { name = "pillow" },
     { name = "pylast" },
     { name = "rich" },

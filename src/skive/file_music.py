@@ -1,0 +1,249 @@
+"""File staged music into the library by the tags its sources wrote.
+
+`file-music` replaces the beets-backed `tag`: rips and downloads arrive
+fully tagged, so filing trusts the tags (mutagen), builds the library
+path from them, and moves each staged album in with one folder rename —
+atomic per album, so an interrupt never leaves a half-moved album, and a
+destination that already exists defers loudly instead of merging.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+from mutagen import File as mutagen_file
+
+from skive import ui
+from skive.common import RipLog, ensure_share, sanitize
+
+SOURCES = ("cd", "other", "bandcamp")
+AUDIO_EXTENSIONS = frozenset(
+    {
+        ".flac",
+        ".mp3",
+        ".m4a",
+        ".ogg",
+        ".opus",
+        ".wav",
+        ".aiff",
+        ".alac",
+        ".wma",
+    }
+)
+
+# Tests replace this callable; tiny non-audio files stand in for tracks.
+reader = mutagen_file
+
+_ARTICLE_RE = re.compile(r"^(the|a)\s+(.+)$", re.IGNORECASE)
+
+
+def the_aware(name: str) -> str:
+    """`The Beatles` -> `Beatles, The` — the folder the library already
+    uses, so articles sort under the next word (beets' %the{} shape)."""
+    match = _ARTICLE_RE.match(name.strip())
+    if match:
+        return f"{match.group(2)}, {match.group(1)}"
+    return name.strip()
+
+
+def _first(audio, *names: str) -> str | None:
+    """First tag value present, as text — mutagen returns lists, tests
+    return fakes; both collapse to one string here."""
+    for name in names:
+        try:
+            value = audio.get(name)
+        except (KeyError, TypeError, AttributeError):
+            value = None
+        if value:
+            item = value[0] if isinstance(value, (list, tuple)) else value
+            if item not in (None, ""):
+                return str(item)
+    return None
+
+
+def _number(value) -> int | None:
+    match = re.search(r"\d+", str(value)) if value is not None else None
+    return int(match.group()) if match else None
+
+
+def _is_empty_dir(path: Path) -> bool:
+    """Return True if path doesn't exist or contains no entries."""
+    if not path.is_dir():
+        return True
+    try:
+        next(path.iterdir())
+        return False
+    except StopIteration:
+        return True
+
+
+def _album_folders(source_dir: Path) -> list[Path]:
+    """List the album directories present immediately below a source."""
+    if not source_dir.is_dir():
+        return []
+    return sorted(
+        (entry for entry in source_dir.iterdir() if entry.is_dir()), key=lambda entry: entry.name
+    )
+
+
+def _has_audio(folder: Path) -> bool:
+    """Whether *folder* contains a supported audio file anywhere below it."""
+    if not folder.is_dir():
+        return False
+    return any(
+        path.is_file() and path.suffix.lower() in AUDIO_EXTENSIONS for path in folder.rglob("*")
+    )
+
+
+def _audio_files(folder: Path) -> list[Path]:
+    return sorted(
+        path
+        for path in folder.rglob("*")
+        if path.is_file() and path.suffix.lower() in AUDIO_EXTENSIONS
+    )
+
+
+def _album_meta(audios: list[tuple[Path, object]]) -> dict[str, str | None] | None:
+    """Album-level fields from the first file that carries each one. None
+    when no file is readable — the album has no tags to file by."""
+    meta: dict[str, str | None] = {}
+    for _path, audio in audios:
+        for field in ("albumartist", "artist", "album", "date"):
+            if meta.get(field) is None:
+                meta[field] = _first(audio, field)
+        if all(meta.get(field) for field in ("albumartist", "artist", "album")):
+            break
+    return meta if audios else None
+
+
+def _destination(library: Path, meta: dict[str, str | None], folder: Path) -> Path:
+    artist = the_aware(sanitize(meta.get("albumartist") or meta.get("artist") or ""))
+    album = sanitize(meta.get("album") or folder.name)
+    year = _number(meta.get("date"))
+    name = f"{year} {album}" if year else album
+    return library / artist / name
+
+
+def _rename_tracks(audios: list[tuple[Path, object]]) -> None:
+    """Rename each track to `NN - Title` by its own tags, in place. A file
+    with no title and no track number keeps its staged name; a target that
+    already exists is never clobbered (multi-disc folders can hold two
+    `01 - ` names — whatever cyanrip produced stays)."""
+    for path, audio in audios:
+        title = sanitize(_first(audio, "title") or "") or path.stem
+        number = _number(_first(audio, "tracknumber"))
+        name = f"{number:02d} - {title}" if number is not None else title
+        target = path.with_name(f"{name}{path.suffix}")
+        if target == path or target.exists():
+            continue
+        path.rename(target)
+
+
+def _file_album(folder: Path, library: Path) -> tuple[str, str | None]:
+    """File one staged album folder. Returns ("filed", None) or
+    ("left", reason) — the album is never merged or half-moved."""
+    audios = [
+        (path, audio)
+        for path, audio in ((path, reader(path, easy=True)) for path in _audio_files(folder))
+        if audio is not None
+    ]
+    meta = _album_meta(audios)
+    if meta is None or not (meta.get("albumartist") or meta.get("artist")):
+        return "left", "no readable tags — still in staging"
+    destination = _destination(library, meta, folder)
+    if destination.exists():
+        return (
+            "left",
+            f"{destination} already exists — never merged, still in staging",
+        )
+    _rename_tracks(audios)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # One rename for the whole folder: the move is atomic, sidecars and
+    # validation.json ride along, and cyanrip's folder shape is preserved
+    # as it was staged (no flattening rule invented here).
+    os.rename(folder, destination)
+    return "filed", None
+
+
+def file_music(args) -> None:
+    """File staged music sources into the library and record each album's
+    outcome in the run log."""
+    music_mnt = os.environ.get("MUSIC_MOUNT", "/mnt/music")
+    ensure_share(music_mnt, "MUSIC_MOUNT")
+
+    sources = [args.source] if getattr(args, "source", None) else list(SOURCES)
+    rip_dir = Path(music_mnt) / "rip"
+    library = Path(music_mnt) / "library"
+    active_sources = [source for source in sources if not _is_empty_dir(rip_dir / source)]
+
+    if not active_sources:
+        ui.result_line("ok", "nothing to file")
+        # An empty but mounted share is still a filing run and gets a marker.
+        if Path(music_mnt).is_dir():
+            empty_log = RipLog("skive file-music", "skive", root=music_mnt)
+            empty_log.start()
+            empty_log.finish(0)
+        return
+
+    log = RipLog("skive file-music", "skive", root=music_mnt)
+    log.start()
+    rc = 0
+    n_filed = n_left = 0
+    started = time.monotonic()
+    try:
+        for source in active_sources:
+            log.phase(source)
+            folders = [folder for folder in _album_folders(rip_dir / source) if _has_audio(folder)]
+            for folder in folders:
+                try:
+                    status, reason = _file_album(folder, library)
+                except KeyboardInterrupt:
+                    # The in-flight album was never moved — it stays whole
+                    # in staging, so it counts as left, then the run ends.
+                    log.name = folder.name
+                    log.note(source, "left", echo=False)
+                    ui.warn(f"left {folder.name}: interrupted — still in rip/{source}")
+                    n_left += 1
+                    raise
+                log.name = folder.name
+                log.note(source, status, echo=False)
+                if status == "filed":
+                    n_filed += 1
+                    ui.ok(f"filed {folder.name}")
+                else:
+                    n_left += 1
+                    ui.warn(f"left {folder.name}: {reason}")
+            log.phase_end()
+    except KeyboardInterrupt:
+        rc = 130
+        log.interrupted()
+    finally:
+        if n_left:
+            log.keep_raw()
+        log.finish(rc)
+
+    _result_line(
+        rc,
+        n_filed,
+        n_left,
+        int(time.monotonic() - started),
+        f"see {Path(music_mnt) / 'logs' / 'rip.jsonl'} (run {log.run})",
+    )
+    if rc != 0:
+        sys.exit(rc)
+
+
+def _result_line(rc: int, filed: int, left: int, elapsed: int, see: str) -> None:
+    """The run's closing line: `✓ 3 filed · 12s`, `! 3 filed · 1 left ·
+    12s — see …`, or the interrupted variant naming where to look."""
+    counts = [f"{filed} filed", *([f"{left} left"] if left else [])]
+    if rc == 130:
+        ui.result_line("fail", "interrupted", *counts, elapsed=elapsed, note=see)
+    elif left:
+        ui.result_line("warn", *counts, elapsed=elapsed, note=see)
+    else:
+        ui.result_line("ok", *counts, elapsed=elapsed)

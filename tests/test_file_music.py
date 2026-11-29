@@ -1,0 +1,291 @@
+"""Tests for file_music.py — no NAS, fake readers, tiny non-audio files."""
+
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import skive.file_music as fm
+from skive.file_music import file_music as file_music_cmd
+
+
+class FakeArgs:
+    """Minimal argparse.Namespace for file-music."""
+
+
+def _reader(tags_by_name):
+    """Fake easy-mode mutagen reader: a plain dict per file, None unreadable."""
+
+    def read(path, easy=True):
+        return tags_by_name.get(Path(path).name)
+
+    return read
+
+
+def _stage_album(root: Path, source: str, folder: str, names: list[str]) -> Path:
+    """Stage an album folder with placeholder track files."""
+    album = root / "rip" / source / folder
+    for name in names:
+        path = album / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"not really audio")
+    return album
+
+
+def _log_lines(root: Path) -> list[dict]:
+    return [json.loads(line) for line in (root / "logs" / "rip.jsonl").read_text().splitlines()]
+
+
+def _run(tmp_path, monkeypatch, capsys, args=None):
+    """Run file-music over a temporary share; return (exit, stderr lines)."""
+    monkeypatch.setenv("MUSIC_MOUNT", str(tmp_path))
+    code = 0
+    with patch("skive.file_music.ensure_share"):
+        try:
+            file_music_cmd(args or FakeArgs())
+        except SystemExit as exc:
+            code = exc.code
+    return code, capsys.readouterr().err.splitlines()
+
+
+BEATLES = {
+    "artist": ["The Beatles"],
+    "albumartist": ["The Beatles"],
+    "album": ["Abbey Road"],
+    "date": ["1969"],
+    "tracknumber": ["1/12"],
+    "title": ["Come Together"],
+}
+
+
+def test_the_aware_moves_articles():
+    assert fm.the_aware("The Beatles") == "Beatles, The"
+    assert fm.the_aware("a perfect circle") == "perfect circle, a"
+    assert fm.the_aware("ABBA") == "ABBA"
+
+
+def test_plain_album_files_by_its_own_tags(tmp_path, monkeypatch, capsys):
+    album = _stage_album(tmp_path, "cd", "Abbey Road [FLAC]", ["01 - Come Together.flac"])
+    monkeypatch.setattr(fm, "reader", _reader({"01 - Come Together.flac": BEATLES}))
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Beatles, The" / "1969 Abbey Road"
+    assert (filed / "01 - Come Together.flac").exists()
+    assert not album.exists()
+    assert err[0] == "ok    filed Abbey Road [FLAC]"
+    assert err[-1].startswith("ok    1 filed \u00b7 ")
+    notes = {
+        line["name"]: line["status"]
+        for line in _log_lines(tmp_path)
+        if line["status"] in {"filed", "left"}
+    }
+    assert notes == {"Abbey Road [FLAC]": "filed"}
+
+
+def test_track_names_come_from_tags_and_titles_sanitize(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "bandcamp", "Artist - Album", ["whatever name.mp3"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "whatever name.mp3": {
+                    "artist": ["Artist"],
+                    "album": ["Album: Special"],
+                    "date": ["2020"],
+                    "tracknumber": ["3"],
+                    "title": ["Track/Title"],
+                }
+            }
+        ),
+    )
+
+    code, _err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Artist" / "2020 Album Special"
+    assert (filed / "03 - Track-Title.mp3").exists()
+
+
+def test_destination_folder_already_exists_defers_loudly(tmp_path, monkeypatch, capsys):
+    album = _stage_album(tmp_path, "cd", "Abbey Road [FLAC]", ["01 - Come Together.flac"])
+    monkeypatch.setattr(fm, "reader", _reader({"01 - Come Together.flac": BEATLES}))
+    existing = tmp_path / "library" / "Beatles, The" / "1969 Abbey Road"
+    existing.mkdir(parents=True)
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    assert (album / "01 - Come Together.flac").exists()  # untouched, never merged
+    assert existing.is_dir() and list(existing.iterdir()) == []
+    assert err[0].startswith("warn  left Abbey Road [FLAC]: ")
+    assert "1969 Abbey Road" in err[0] and "already exists" in err[0]
+    assert err[-1].startswith("warn  1 left \u00b7 ") or err[-1].startswith(
+        "warn  0 filed \u00b7 1 left \u00b7 "
+    )
+    notes = [line for line in _log_lines(tmp_path) if line["status"] == "left"]
+    assert notes and notes[0]["name"] == "Abbey Road [FLAC]"
+    run = _log_lines(tmp_path)[0]["run"]
+    assert (tmp_path / "logs" / "raw" / f"{run}.jsonl").exists()  # left albums keep raw
+
+
+def test_nothing_to_file_exits_clean(tmp_path, monkeypatch, capsys):
+    (tmp_path / "rip" / "cd").mkdir(parents=True)
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    assert err[-1] == "ok    nothing to file"
+
+
+def test_no_readable_tags_album_is_left(tmp_path, monkeypatch, capsys):
+    album = _stage_album(tmp_path, "other", "Mystery", ["a.wma"])
+    monkeypatch.setattr(fm, "reader", _reader({}))
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    assert (album / "a.wma").exists()
+    assert err[0].startswith("warn  left Mystery: no readable tags")
+
+
+def test_interrupt_leaves_in_flight_album_whole(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Album One [FLAC]", ["01 - A.flac"])
+    _stage_album(tmp_path, "cd", "Album Two [FLAC]", ["01 - B.flac"])
+    tags = {"01 - A.flac": BEATLES, "01 - B.flac": BEATLES}
+    real_reader = _reader(tags)
+
+    def interrupting_reader(path, easy=True):
+        if Path(path).name == "01 - B.flac":
+            raise KeyboardInterrupt
+        return real_reader(path, easy)
+
+    monkeypatch.setattr(fm, "reader", interrupting_reader)
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 130
+    assert (
+        tmp_path / "library" / "Beatles, The" / "1969 Abbey Road" / "01 - Come Together.flac"
+    ).exists()
+    assert (tmp_path / "rip" / "cd" / "Album Two [FLAC]" / "01 - B.flac").exists()
+    assert any("interrupted — still in rip/cd" in line for line in err)
+    assert err[-1].startswith("fail  interrupted \u00b7 1 filed \u00b7 ")
+    assert any(line["status"] == "interrupted" for line in _log_lines(tmp_path))
+    run = _log_lines(tmp_path)[0]["run"]
+    assert (tmp_path / "logs" / "raw" / f"{run}.jsonl").exists()
+
+
+def test_folder_without_audio_is_neither_filed_nor_left(tmp_path, monkeypatch, capsys):
+    (tmp_path / "rip" / "cd" / "Empty Album").mkdir(parents=True)
+    (tmp_path / "rip" / "cd" / "Empty Album" / "cover.jpg").write_bytes(b"art")
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    assert not any("Empty Album" in line for line in err)
+
+
+def test_staged_folder_shape_is_preserved_not_flattened(tmp_path, monkeypatch, capsys):
+    """Whatever shape cyanrip produced moves as-is: no flattening rule, and
+    colliding track numbers never clobber (the second file keeps its name)."""
+    album = _stage_album(
+        tmp_path, "cd", "Greatest Hits [FLAC]", ["disc1/01 - Song.flac", "disc2/01 - Song.flac"]
+    )
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - Song.flac": {
+                    "artist": ["Artist"],
+                    "album": ["Greatest Hits"],
+                    "date": ["2001"],
+                    "tracknumber": ["1"],
+                    "title": ["Song"],
+                }
+            }
+        ),
+    )
+
+    code, _err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Artist" / "2001 Greatest Hits"
+    # Both discs moved with their subfolders; no name was clobbered.
+    assert (filed / "disc1" / "01 - Song.flac").exists()
+    assert (filed / "disc2" / "01 - Song.flac").exists()
+    assert not (album / "disc1").exists()
+
+
+def test_track_name_collision_keeps_the_staged_name(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "other", "Odd", ["a1.mp3", "a2.mp3"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "a1.mp3": {
+                    "artist": ["Artist"],
+                    "album": ["Odd"],
+                    "date": ["2010"],
+                    "tracknumber": ["1"],
+                    "title": ["Same Title"],
+                },
+                "a2.mp3": {
+                    "artist": ["Artist"],
+                    "album": ["Odd"],
+                    "date": ["2010"],
+                    "tracknumber": ["1"],
+                    "title": ["Same Title"],
+                },
+            }
+        ),
+    )
+
+    code, _err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Artist" / "2010 Odd"
+    assert (filed / "01 - Same Title.mp3").exists()  # one renamed
+    assert (filed / "a1.mp3").exists() or (filed / "a2.mp3").exists()  # one kept
+
+
+def test_single_source_flag_files_only_that_source(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Album [FLAC]", ["01 - A.flac"])
+    _stage_album(tmp_path, "bandcamp", "Band", ["b.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - A.flac": BEATLES,
+                "b.flac": {
+                    "artist": ["Band"],
+                    "album": ["Band Album"],
+                    "date": ["2011"],
+                    "tracknumber": ["1"],
+                    "title": ["B"],
+                },
+            }
+        ),
+    )
+    args = FakeArgs()
+    args.source = "bandcamp"
+
+    code, _err = _run(tmp_path, monkeypatch, capsys, args=args)
+
+    assert code == 0
+    assert (tmp_path / "library" / "Band" / "2011 Band Album" / "01 - B.flac").exists()
+    assert (tmp_path / "rip" / "cd" / "Album [FLAC]" / "01 - A.flac").exists()
+
+
+def test_file_music_argparse_rejects_unknown_source():
+    import pytest
+
+    from skive.main import build_parser
+
+    parser = build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["file-music", "--source", "vinyl"])
