@@ -37,14 +37,17 @@ def _log_lines(root: Path) -> list[dict]:
     return [json.loads(line) for line in (root / "logs" / "rip.jsonl").read_text().splitlines()]
 
 
-def _run(tmp_path, monkeypatch, capsys, args=None, run=None, gain_writes=None):
+def _run(tmp_path, monkeypatch, capsys, args=None, run=None, gain_writes=None, art=None):
     """Run file-music over a temporary share; return (exit, stderr lines).
 
-    Default fakes — the recorded ffmpeg output plus a no-op tag writer —
-    keep the pre-ReplayGain tests' exact stderr while the fill runs; tests
-    that care pass their own `run` / `gain_writes`."""
+    Default fakes — the recorded ffmpeg output plus no-op tag writer and
+    no-op art pass — keep the pre-ReplayGain/pre-art tests' exact stderr
+    while the fill and the art resolution run; tests that care pass their
+    own `run` / `gain_writes` / `art` (pass art=fm._resolve_art for the
+    real priority order)."""
     monkeypatch.setenv("MUSIC_MOUNT", str(tmp_path))
     monkeypatch.setattr(fm, "_set_gain_tag", gain_writes or (lambda audio, key, value: True))
+    monkeypatch.setattr(fm, "_resolve_art", art or (lambda folder, rid, note: None))
     code = 0
     with patch("skive.file_music.ensure_share"):
         try:
@@ -882,6 +885,9 @@ def test_file_music_without_run_argument_still_files_pretagged(tmp_path, monkeyp
     _stage_album(tmp_path, "cd", "Abbey Road [FLAC]", ["01 - A.flac"])
     tagged = {**BEATLES, "REPLAYGAIN_TRACK_GAIN": "-1.11 dB"}
     monkeypatch.setattr(fm, "reader", _reader({"01 - A.flac": tagged}))
+    # Art is its own seam (slice 05) exercised there; this test pins the
+    # no-run-argument defaults only, so keep the art pass silent.
+    monkeypatch.setattr(fm, "_resolve_art", lambda folder, rid, note: None)
     monkeypatch.setenv("MUSIC_MOUNT", str(tmp_path))
 
     with patch("skive.file_music.ensure_share"):
@@ -1061,3 +1067,201 @@ def test_replaygain_writes_real_flac_and_mp3_tags(tmp_path):
         else:
             frames = final.tags.getall("TXXX:REPLAYGAIN_TRACK_GAIN")
             assert len(frames) == 1 and frames[0].text == ["-2.50 dB"]
+
+
+# --- slice 05: art resolution (folder image, embedded, Cover Art Archive) ---
+
+JPEG = b"\xff\xd8\xff" + b"fake-jpeg-body"
+PNG = b"\x89PNG" + b"fake-png-body"
+
+
+def test_folder_image_wins_over_embedded_and_caa(tmp_path, monkeypatch, capsys):
+    album = _stage_album(tmp_path, "bandcamp", "Artist - Album", ["01 - Song.flac", "front.png"])
+    (album / "front.png").write_bytes(PNG)
+
+    def no_easy_reader(path, easy=False):
+        if not easy:
+            raise RuntimeError("embedded tags must never be read when the folder ships art")
+        return BEATLES
+
+    monkeypatch.setattr(fm, "reader", no_easy_reader)
+    caa_calls = []
+
+    def sentinel(release_id, timeout=15):
+        caa_calls.append(release_id)
+        raise AssertionError("a folder that ships art must never reach Cover Art Archive")
+
+    monkeypatch.setattr(fm, "_caa_front", sentinel)
+
+    code, err = _run(tmp_path, monkeypatch, capsys, art=fm._resolve_art)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Beatles, The" / "1969 Abbey Road"
+    assert (filed / "cover.png").read_bytes() == PNG
+    assert not (filed / "cover.jpg").exists()
+    assert caa_calls == []  # folder art won: the fetch was never made
+    assert not any("no art" in line for line in err)
+
+
+def test_folder_image_name_preference(tmp_path, monkeypatch, capsys):
+    album = _stage_album(
+        tmp_path, "cd", "Abbey Road [FLAC]", ["01 - A.flac", "back.jpg", "art.jpg"]
+    )
+    (album / "back.jpg").write_bytes(JPEG)
+    (album / "art.jpg").write_bytes(JPEG)
+    monkeypatch.setattr(fm, "reader", _reader({"01 - A.flac": BEATLES}))
+
+    code, _err = _run(tmp_path, monkeypatch, capsys, art=fm._resolve_art)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Beatles, The" / "1969 Abbey Road"
+    assert (filed / "cover.jpg").read_bytes() == JPEG  # art.jpg preferred over back.jpg
+    assert (filed / "back.jpg").exists()
+
+
+def test_folder_cover_jpeg_normalized_to_jpg(tmp_path, monkeypatch, capsys):
+    album = _stage_album(tmp_path, "cd", "Abbey Road [FLAC]", ["01 - A.flac", "cover.jpeg"])
+    (album / "cover.jpeg").write_bytes(JPEG)
+    monkeypatch.setattr(fm, "reader", _reader({"01 - A.flac": BEATLES}))
+
+    code, _err = _run(tmp_path, monkeypatch, capsys, art=fm._resolve_art)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Beatles, The" / "1969 Abbey Road"
+    assert (filed / "cover.jpg").read_bytes() == JPEG
+    assert not (filed / "cover.jpeg").exists()
+
+
+def test_folder_cover_rename_never_clobbers(tmp_path, monkeypatch, capsys):
+    album = _stage_album(
+        tmp_path, "cd", "Abbey Road [FLAC]", ["01 - A.flac", "cover.jpg", "front.jpg"]
+    )
+    (album / "cover.jpg").write_bytes(PNG)
+    (album / "front.jpg").write_bytes(JPEG)
+    monkeypatch.setattr(fm, "reader", _reader({"01 - A.flac": BEATLES}))
+
+    code, _err = _run(tmp_path, monkeypatch, capsys, art=fm._resolve_art)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Beatles, The" / "1969 Abbey Road"
+    assert (filed / "cover.jpg").read_bytes() == PNG  # the existing cover keeps its bytes
+    assert (filed / "front.jpg").read_bytes() == JPEG  # the runner-up is never clobbered onto it
+
+
+def test_embedded_flac_picture_becomes_cover(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Abbey Road [FLAC]", ["01 - A.flac"])
+
+    def fake_reader(path, easy=False):
+        if easy:
+            return BEATLES
+        return SimpleNamespace(pictures=[SimpleNamespace(mime="image/jpeg", data=JPEG)])
+
+    monkeypatch.setattr(fm, "reader", fake_reader)
+
+    code, _err = _run(tmp_path, monkeypatch, capsys, art=fm._resolve_art)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Beatles, The" / "1969 Abbey Road"
+    assert (filed / "cover.jpg").read_bytes() == JPEG
+
+
+def test_embedded_mp3_apic_becomes_cover(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Abbey Road [FLAC]", ["01 - A.flac"])
+
+    def fake_reader(path, easy=False):
+        if easy:
+            return BEATLES
+        return SimpleNamespace(
+            tags=SimpleNamespace(
+                getall=lambda key: (
+                    [SimpleNamespace(mime="image/png", data=PNG)] if key == "APIC" else []
+                )
+            )
+        )
+
+    monkeypatch.setattr(fm, "reader", fake_reader)
+
+    code, _err = _run(tmp_path, monkeypatch, capsys, art=fm._resolve_art)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Beatles, The" / "1969 Abbey Road"
+    assert (filed / "cover.png").read_bytes() == PNG
+
+
+def test_caa_front_fetched_by_the_tags_mbid(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Alpha [FLAC]", ["01 - A.flac"])
+    _stage_album(tmp_path, "cd", "Beta [FLAC]", ["01 - B.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - A.flac": {
+                    **BEATLES,
+                    "album": ["Alpha"],
+                    "musicbrainz_albumid": [MATRIX_MBID],
+                },
+                "01 - B.flac": {
+                    **BEATLES,
+                    "album": ["Beta"],
+                    "musicbrainz_albumid": [YESTERDAY_MBID],
+                },
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        fm, "mb_release_types", lambda *a, **k: {"primary": "Album", "secondary": set()}
+    )
+    calls = []
+
+    def fake_caa(release_id, timeout=15):
+        calls.append(release_id)
+        return JPEG if release_id == MATRIX_MBID else PNG
+
+    monkeypatch.setattr(fm, "_caa_front", fake_caa)
+
+    code, err = _run(tmp_path, monkeypatch, capsys, art=fm._resolve_art)
+
+    assert code == 0
+    assert calls == [MATRIX_MBID, YESTERDAY_MBID]  # the exact ids the tags carry
+    alpha = tmp_path / "library" / "Beatles, The" / "1969 Alpha"
+    beta = tmp_path / "library" / "Beatles, The" / "1969 Beta"
+    assert (alpha / "cover.jpg").read_bytes() == JPEG
+    assert (beta / "cover.png").read_bytes() == PNG
+    assert not any("no art" in line for line in err)
+
+
+def test_no_art_anywhere_warns_but_still_files(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Abbey Road [FLAC]", ["01 - A.flac"])
+    monkeypatch.setattr(fm, "reader", _reader({"01 - A.flac": BEATLES}))
+
+    code, err = _run(tmp_path, monkeypatch, capsys, art=fm._resolve_art)
+
+    assert code == 0
+    assert err[0] == "warn  no art: Abbey Road [FLAC]"
+    assert (
+        tmp_path / "library" / "Beatles, The" / "1969 Abbey Road" / "01 - Come Together.flac"
+    ).exists()
+    assert err[1] == "ok    filed Abbey Road [FLAC]"
+
+
+def test_caa_offline_notes_no_art_but_still_files(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Abbey Road [FLAC]", ["01 - A.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader({"01 - A.flac": {**BEATLES, "musicbrainz_albumid": [MATRIX_MBID]}}),
+    )
+    monkeypatch.setattr(
+        fm, "mb_release_types", lambda *a, **k: {"primary": "Album", "secondary": set()}
+    )
+    monkeypatch.setattr(fm, "_caa_front", lambda *a, **k: None)
+
+    code, err = _run(tmp_path, monkeypatch, capsys, art=fm._resolve_art)
+
+    assert code == 0
+    assert err[0] == "warn  no art: Abbey Road [FLAC]"
+    assert (
+        tmp_path / "library" / "Beatles, The" / "1969 Abbey Road" / "01 - Come Together.flac"
+    ).exists()
+    assert err[1] == "ok    filed Abbey Road [FLAC]"

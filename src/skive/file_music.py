@@ -3,6 +3,8 @@
 `file-music` replaces the beets-backed `tag`: rips and downloads arrive
 fully tagged, so filing trusts the tags (mutagen), builds the library
 path from them, and moves each staged album in with one folder rename —
+art resolved in place first: a folder image, else embedded tags, else one
+Cover Art Archive fetch, saved as cover.jpg beside the tracks.
 atomic per album, so an interrupt never leaves a half-moved album, and a
 destination that already exists defers loudly instead of merging. Filing carries
 provenance natively: the staged validation.json is stamped per disc and its
@@ -61,6 +63,7 @@ AUDIO_EXTENSIONS = frozenset(
         ".wma",
     }
 )
+IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png"})
 
 # Tests replace this callable; tiny non-audio files stand in for tracks.
 reader = mutagen_file
@@ -446,6 +449,133 @@ def _replaygain_fill(folder: Path, note: Callable[[str], None], log: RipLog, run
             log.raw("file-music", line)
 
 
+def _image_ext(data: bytes) -> str | None:
+    """Magic-byte sniff of the two formats worth naming: JPEG and PNG."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data.startswith(b"\x89PNG"):
+        return ".png"
+    return None
+
+
+_COVER_STEMS = ("cover", "front", "folder", "art")
+
+
+def _folder_cover(folder: Path) -> bool:
+    """Promote an image the folder already ships (a Bandcamp zip carries
+    one) to the canonical cover name, preferring a cover-ish name over any
+    other image. The rename never clobbers: a colliding cover name means
+    the folder already has its art. True whenever the folder ships an
+    image — the winner or an existing cover-named file is the cover."""
+    images = sorted(
+        path
+        for path in folder.rglob("*")
+        if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS
+    )
+    if not images:
+        return False
+    preferred = [path for path in images if path.stem.lower().startswith(_COVER_STEMS)]
+    winner = (preferred or images)[0]
+    ext = ".png" if winner.suffix.lower() == ".png" else ".jpg"
+    target = winner.with_name(f"cover{ext}")
+    if winner.name != target.name and not target.exists():
+        winner.rename(target)
+    return True
+
+
+def _tag_pictures(audio):
+    """Yield (mime, data) from any picture family the tags carry — FLAC's
+    pictures list, ID3 APIC frames, MP4's covr atoms (mime via the
+    imageformat code, else sniffed later). Each family says no by being
+    absent or empty, so the shapes probe safely on fakes and on every
+    mutagen dialect."""
+    for picture in getattr(audio, "pictures", None) or ():
+        yield getattr(picture, "mime", None), bytes(picture.data)
+    getall = getattr(getattr(audio, "tags", None), "getall", None)
+    if getall:
+        for frame in getall("APIC"):
+            yield getattr(frame, "mime", None), bytes(frame.data)
+    try:
+        covers = audio.get("covr")
+    except (KeyError, TypeError, AttributeError):
+        covers = None
+    for cover in covers or ():
+        fmt = getattr(cover, "imageformat", None)
+        mime = "image/jpeg" if fmt == 13 else "image/png" if fmt == 14 else None
+        yield mime, bytes(cover)
+
+
+def _embedded_cover(folder: Path) -> bool:
+    """Write the first picture embedded in any track's tags as cover.jpg
+    or cover.png beside the tracks — cyanrip embeds front covers. The
+    first picture found (first file, first picture) decides; a mime we
+    cannot name means no embedded art. True when a cover was written."""
+    for path in _audio_files(folder):
+        try:
+            audio = reader(path)
+        except Exception:  # noqa: BLE001 — unreadable tags: try the next file
+            audio = None
+        if audio is None:
+            continue
+        picture = next(_tag_pictures(audio), None)
+        if picture is None:
+            continue
+        mime, data = picture
+        ext = {"image/jpeg": ".jpg", "image/png": ".png"}.get(mime) or _image_ext(data)
+        if ext is None:
+            return False
+        (folder / f"cover{ext}").write_bytes(data)
+        return True
+    return False
+
+
+def _caa_front(release_id: str, timeout: int = 15) -> bytes | None:
+    """The release's front image bytes from one Cover Art Archive fetch,
+    keyed by the exact MBID the tags carry. None on any failure — offline
+    or unknown falls to the no-art note, never fatal."""
+    url = f"https://coverartarchive.org/release/{release_id}/front"
+    request = urllib.request.Request(url, headers={"User-Agent": "skive"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.read()
+    except Exception:  # noqa: BLE001 — urllib/OS failure resolves to None, never fatal
+        return None
+
+
+def _caa_cover(folder: Path, release_id: str) -> bool:
+    """Fetch the release front once and write it as cover.jpg/cover.png;
+    False on a failed fetch or bytes we cannot name."""
+    body = _caa_front(release_id)
+    if not body:
+        return False
+    ext = _image_ext(body)
+    if ext is None:
+        return False
+    (folder / f"cover{ext}").write_bytes(body)
+    return True
+
+
+def _resolve_art(folder: Path, release_id: str | None, note: Callable[[str], None]) -> None:
+    """Resolve album art by priority: an image the folder ships, then art
+    embedded in the tags, then one Cover Art Archive fetch keyed by the
+    tags' release id. A step's failure falls through to the next; none
+    producing a cover is a loud note — the album still files."""
+
+    def produced(resolve) -> bool:
+        try:
+            return resolve()
+        except Exception:  # noqa: BLE001 — broken art never keeps the album from filing
+            return False
+
+    if produced(lambda: _folder_cover(folder)):
+        return
+    if produced(lambda: _embedded_cover(folder)):
+        return
+    if release_id and produced(lambda: _caa_cover(folder, release_id)):
+        return
+    note("no art")
+
+
 def _note(log: RipLog, source: str, album_name: str) -> Callable[[str], None]:
     """One loud line per album: a run-log note plus a stderr warning, both
     naming the album. Later filing slices reuse this for their warnings."""
@@ -612,6 +742,7 @@ def _file_album(
             f"{destination} already exists — never merged, still in staging",
         )
     _replaygain_fill(folder, note, log, run)
+    _resolve_art(folder, release_id, note)
     _rename_tracks(audios, with_artist, meta)
     _carry(folder, source, log)
     destination.parent.mkdir(parents=True, exist_ok=True)
