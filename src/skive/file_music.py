@@ -8,15 +8,24 @@ destination that already exists defers loudly instead of merging. Filing carries
 provenance natively: the staged validation.json is stamped per disc and its
 track list rebuilt before the rename, so the record and the .log/.cue sidecars
 ride the move (the job the beets plugin used to do).
+
+Routing: an album files under its The-aware albumartist unless the tags or
+MusicBrainz say otherwise — Various Artists or a COMPILATION flag to
+`_Compilations/`, a MusicBrainz soundtrack release group to `_Soundtracks/`,
+a Single/EP to `_Singles/`. Singles keep the artist/album-folder shape under
+`_Singles/` so the whole-folder atomic rename, the provenance record and the
+.log/.cue sidecars stay uniform.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
 import time
 import traceback
+import urllib.request
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -55,6 +64,13 @@ reader = mutagen_file
 _ARTICLE_RE = re.compile(r"^(the|a)\s+(.+)$", re.IGNORECASE)
 _URL_RE = re.compile(r"https?://[^\s<>\"']+")
 _DISC_SIDECAR_RE = re.compile(r"\s+CD\d+(?:\s+\(\d+\))?$", re.IGNORECASE)
+_MBID_RE = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE
+)
+_SOUNDTRACK_HINT_RE = re.compile(
+    r"(?i)\bsoundtrack\b|\bost\b|original motion picture|original series"
+)
+_SINGLE_HINT_RE = re.compile(r"(?i) - (single|ep)$")
 
 
 def the_aware(name: str) -> str:
@@ -127,33 +143,103 @@ def _album_meta(audios: list[tuple[Path, object]]) -> dict[str, str | None] | No
     """Album-level fields from the first file that carries each one. None
     when no file is readable — the album has no tags to file by."""
     meta: dict[str, str | None] = {}
+    fields = ("albumartist", "artist", "album", "date", "compilation", "musicbrainz_albumid")
     for _path, audio in audios:
-        for field in ("albumartist", "artist", "album", "date"):
+        for field in fields:
             if meta.get(field) is None:
                 meta[field] = _first(audio, field)
-        if all(meta.get(field) for field in ("albumartist", "artist", "album")):
+        if all(meta.get(field) for field in fields):
             break
     return meta if audios else None
 
 
-def _destination(library: Path, meta: dict[str, str | None], folder: Path) -> Path:
-    artist = the_aware(sanitize(meta.get("albumartist") or meta.get("artist") or ""))
+def _mb_release_id(meta: dict[str, str | None]) -> str | None:
+    """The tags' MusicBrainz release id, only when MBID-shaped — a Bandcamp
+    URL or other junk in musicbrainz_albumid must never reach MusicBrainz."""
+    value = meta.get("musicbrainz_albumid")
+    if value and _MBID_RE.fullmatch(value):
+        return value
+    return None
+
+
+def mb_release_types(release_id: str, timeout: int = 10) -> dict | None:
+    """The release's release-group types (primary + secondary) from one
+    ws/2 query, keyed by the exact ID the tags carry — never autotag
+    guessing. None on any failure: offline or unknown falls back to the
+    tag rules and the default path."""
+    url = f"https://musicbrainz.org/ws/2/release/{release_id}?inc=release-groups&fmt=json"
+    request = urllib.request.Request(url, headers={"User-Agent": "skive"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            doc = json.load(response)
+    except Exception:  # noqa: BLE001 — urllib/JSON/OS failure resolves to None, never fatal
+        return None
+    group = doc.get("release-group") if isinstance(doc, dict) else None
+    types = group if isinstance(group, dict) else {}
+    return {
+        "primary": types.get("primary-type"),
+        "secondary": set(types.get("secondary-types") or []),
+    }
+
+
+def _wants_comp_home(meta: dict[str, str | None]) -> bool:
+    """The tags' say-so: Various Artists albumartist or a set COMPILATION
+    flag. MusicBrainz types alone never route comp — the tags are the
+    owner's filing decision, the lookup is only evidence."""
+    albumartist = meta.get("albumartist") or ""
+    if albumartist.strip().lower() == "various artists":
+        return True
+    value = meta.get("compilation")
+    return value is not None and str(value).strip().lower() in {"1", "true", "yes"}
+
+
+def _artist_shelf(meta: dict[str, str | None]) -> str:
+    return the_aware(sanitize(meta.get("albumartist") or meta.get("artist") or ""))
+
+
+def _route(meta: dict[str, str | None], release_types: dict | None) -> tuple[str, bool]:
+    """The album's home relative to the library root, and whether track
+    names carry their own artist. Precedence: MusicBrainz routes soundtrack
+    then single, the comp tags route compilations, else the artist's own
+    shelf. Notes never change this — only these inputs do."""
+    if release_types:
+        secondary = release_types.get("secondary") or ()
+        if "Soundtrack" in secondary:
+            return "_Soundtracks", True
+        if release_types.get("primary") in ("Single", "EP"):
+            return f"_Singles/{_artist_shelf(meta)}", False
+    if _wants_comp_home(meta):
+        return "_Compilations", True
+    return _artist_shelf(meta), False
+
+
+def _destination(library: Path, meta: dict[str, str | None], folder: Path, home: str) -> Path:
     album = sanitize(meta.get("album") or folder.name)
     year = _number(meta.get("date"))
     name = f"{year} {album}" if year else album
-    return library / artist / name
+    return library / home / name
 
 
-def _rename_tracks(audios: list[tuple[Path, object]]) -> None:
-    """Rename each track to `NN - Title` by its own tags, in place. A file
-    with no title and no track number keeps its staged name; a target that
-    already exists is never clobbered (multi-disc folders can hold two
-    `01 - ` names — whatever cyanrip produced stays)."""
+def _rename_tracks(
+    audios: list[tuple[Path, object]], with_artist: bool, meta: dict[str, str | None]
+) -> None:
+    """Rename each track to `NN - Title` by its own tags, in place. In the
+    compilation and soundtrack homes the name carries the track's own
+    artist, The-aware, falling back to the album's; no artist tag at all
+    keeps the plain shape. A file with no title and no track number keeps
+    its staged name; a target that already exists is never clobbered
+    (multi-disc folders can hold two `01 - ` names — whatever cyanrip
+    produced stays)."""
+    album_artist = meta.get("albumartist") or meta.get("artist")
     for path, audio in audios:
         title = sanitize(_first(audio, "title") or "") or path.stem
         number = _number(_first(audio, "tracknumber"))
-        name = f"{number:02d} - {title}" if number is not None else title
-        target = path.with_name(f"{name}{path.suffix}")
+        artist = (_first(audio, "artist") or album_artist) if with_artist else None
+        parts = [f"{number:02d}"] if number is not None else []
+        if artist:
+            parts.append(the_aware(sanitize(artist)))
+        parts.append(title)
+        target = path.with_name(f"{' - '.join(parts)}{path.suffix}")
         if target == path or target.exists():
             continue
         path.rename(target)
@@ -299,13 +385,30 @@ def _file_album(folder: Path, source: str, library: Path, log: RipLog) -> tuple[
     meta = _album_meta(audios)
     if meta is None or not (meta.get("albumartist") or meta.get("artist")):
         return "left", "no readable tags — still in staging"
-    destination = _destination(library, meta, folder)
+    note = _note(log, source, folder.name)
+    release_id = _mb_release_id(meta)
+    release_types = mb_release_types(release_id) if release_id else None
+    if release_id is None:
+        # Advisory only: a special home that smells plausible but is
+        # unprovable files on the default path with a loud note.
+        album_name = meta.get("album") or folder.name
+        titles = [album_name, *(_first(audio, "title") for _, audio in audios)]
+        if _SOUNDTRACK_HINT_RE.search(album_name):
+            note("soundtrack plausible but unproven (no release id)")
+        if any(title and _SINGLE_HINT_RE.search(title) for title in titles):
+            note("single plausible but unproven (no release id)")
+    elif release_types is None and not _wants_comp_home(meta):
+        # Comp tags alone still file the album — only an unproven special
+        # home is loud.
+        note("musicbrainz lookup failed — special homes unproven")
+    home, with_artist = _route(meta, release_types)
+    destination = _destination(library, meta, folder, home)
     if destination.exists():
         return (
             "left",
             f"{destination} already exists — never merged, still in staging",
         )
-    _rename_tracks(audios)
+    _rename_tracks(audios, with_artist, meta)
     _carry(folder, source, log)
     destination.parent.mkdir(parents=True, exist_ok=True)
     # One rename for the whole folder: the move is atomic, sidecars and

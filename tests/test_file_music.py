@@ -473,3 +473,359 @@ def test_file_music_argparse_rejects_unknown_source():
     parser = build_parser()
     with pytest.raises(SystemExit):
         parser.parse_args(["file-music", "--source", "vinyl"])
+
+
+# --- slice 03: home routing (compilations, soundtracks, singles) ---
+
+
+MATRIX_MBID = "07e0f4a5-2c8e-4f5d-9a1b-3c4d5e6f7a8b"
+YESTERDAY_MBID = "1a2b3c4d-5e6f-4a4b-8c8d-9e0f1a2b3c4d"
+BANDCAMP_URL = "https://artist.bandcamp.com/album/bandcamp-album"
+
+
+def _mb_types(result):
+    """Fake mb_release_types that records the release id it was asked about."""
+    calls = []
+
+    def fake(release_id, timeout=10):
+        calls.append(release_id)
+        return result
+
+    fake.calls = calls
+    return fake
+
+
+def test_various_artists_routes_to_compilations(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Absolute Christmas [FLAC]", ["01 - Title.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - Title.flac": {
+                    "artist": ["Track Artist"],
+                    "albumartist": ["Various Artists"],
+                    "album": ["Absolute Christmas"],
+                    "date": ["2013"],
+                    "tracknumber": ["1"],
+                    "title": ["Title"],
+                }
+            }
+        ),
+    )
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "_Compilations" / "2013 Absolute Christmas"
+    assert (filed / "01 - Track Artist - Title.flac").exists()
+    assert not any("unproven" in line or "lookup failed" in line for line in err)
+
+
+def test_compilation_flag_routes_to_compilations(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "White Album [FLAC]", ["01 - Track.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - Track.flac": {
+                    "artist": ["Performer"],
+                    "albumartist": ["Band"],
+                    "album": ["White Album"],
+                    "date": ["1968"],
+                    "compilation": ["1"],
+                    "tracknumber": ["1"],
+                    "title": ["Track"],
+                }
+            }
+        ),
+    )
+
+    code, _err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "_Compilations" / "1968 White Album"
+    assert (filed / "01 - Performer - Track.flac").exists()
+
+
+def test_soundtrack_release_type_routes_to_soundtracks(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "The Matrix [FLAC]", ["01 - Title.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - Title.flac": {
+                    "artist": ["Artist"],
+                    "albumartist": ["Artist"],
+                    "album": ["The Matrix"],
+                    "date": ["1999"],
+                    "musicbrainz_albumid": [MATRIX_MBID],
+                    "tracknumber": ["1"],
+                    "title": ["Title"],
+                }
+            }
+        ),
+    )
+    types = _mb_types({"primary": "Album", "secondary": {"Soundtrack"}})
+    monkeypatch.setattr(fm, "mb_release_types", types)
+
+    code, _err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    assert types.calls == [MATRIX_MBID]  # keyed by the exact id the tags carry
+    filed = tmp_path / "library" / "_Soundtracks" / "1999 The Matrix"
+    assert (filed / "01 - Artist - Title.flac").exists()
+
+
+def test_single_release_type_routes_to_singles(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Yesterday [FLAC]", ["01 - Yesterday.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - Yesterday.flac": {
+                    "artist": ["The Beatles"],
+                    "albumartist": ["The Beatles"],
+                    "album": ["Yesterday"],
+                    "date": ["1965"],
+                    "musicbrainz_albumid": [YESTERDAY_MBID],
+                    "tracknumber": ["1"],
+                    "title": ["Yesterday"],
+                }
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        fm, "mb_release_types", lambda *a, **k: {"primary": "Single", "secondary": set()}
+    )
+
+    code, _err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "_Singles" / "Beatles, The" / "1965 Yesterday"
+    assert (filed / "01 - Yesterday.flac").exists()
+
+
+def test_compilation_track_names_are_the_aware(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Absolute Christmas [FLAC]", ["02 - Title.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "02 - Title.flac": {
+                    "artist": ["The Beatles"],
+                    "albumartist": ["Various Artists"],
+                    "album": ["Absolute Christmas"],
+                    "date": ["2013"],
+                    "tracknumber": ["2"],
+                    "title": ["Title"],
+                }
+            }
+        ),
+    )
+
+    code, _err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "_Compilations" / "2013 Absolute Christmas"
+    assert (filed / "02 - Beatles, The - Title.flac").exists()
+
+
+def test_plain_album_stays_on_artist_shelf_without_notes(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Absolute Christmas 2013 [FLAC]", ["01 - Title.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - Title.flac": {
+                    "artist": ["Artist"],
+                    "albumartist": ["Artist"],
+                    "album": ["Absolute Christmas 2013"],
+                    "date": ["2013"],
+                    "tracknumber": ["1"],
+                    "title": ["Title"],
+                }
+            }
+        ),
+    )
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Artist" / "2013 Absolute Christmas 2013"
+    assert (filed / "01 - Title.flac").exists()
+    assert not any("unproven" in line or "lookup failed" in line for line in err)
+
+
+def test_soundtrack_plausible_without_release_id_warns_but_files_default(
+    tmp_path, monkeypatch, capsys
+):
+    _stage_album(tmp_path, "cd", "The Matrix Soundtrack [FLAC]", ["01 - Title.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - Title.flac": {
+                    "artist": ["Artist"],
+                    "albumartist": ["Artist"],
+                    "album": ["The Matrix: Original Motion Picture Soundtrack"],
+                    "date": ["1999"],
+                    "tracknumber": ["1"],
+                    "title": ["Title"],
+                }
+            }
+        ),
+    )
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Artist" / "1999 The Matrix Original Motion Picture Soundtrack"
+    assert (filed / "01 - Title.flac").exists()
+    assert err[0] == (
+        "warn  soundtrack plausible but unproven (no release id): The Matrix Soundtrack [FLAC]"
+    )
+    notes = [line["status"] for line in _log_lines(tmp_path) if "unproven" in line["status"]]
+    assert notes == ["soundtrack plausible but unproven (no release id)"]
+
+
+def test_single_plausible_without_release_id_warns_but_files_default(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Yesterday - Single [FLAC]", ["01 - Yesterday.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - Yesterday.flac": {
+                    "artist": ["The Beatles"],
+                    "albumartist": ["The Beatles"],
+                    "album": ["Yesterday - Single"],
+                    "date": ["1965"],
+                    "tracknumber": ["1"],
+                    "title": ["Yesterday"],
+                }
+            }
+        ),
+    )
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Beatles, The" / "1965 Yesterday - Single"
+    assert (filed / "01 - Yesterday.flac").exists()
+    assert err[0] == (
+        "warn  single plausible but unproven (no release id): Yesterday - Single [FLAC]"
+    )
+    notes = [line["status"] for line in _log_lines(tmp_path) if "unproven" in line["status"]]
+    assert notes == ["single plausible but unproven (no release id)"]
+
+
+def test_musicbrainz_offline_files_default_with_note(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Some Album [FLAC]", ["01 - Title.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - Title.flac": {
+                    "artist": ["Artist"],
+                    "albumartist": ["Artist"],
+                    "album": ["Some Album"],
+                    "date": ["2013"],
+                    "musicbrainz_albumid": [MATRIX_MBID],
+                    "tracknumber": ["1"],
+                    "title": ["Title"],
+                }
+            }
+        ),
+    )
+    monkeypatch.setattr(fm, "mb_release_types", lambda *a, **k: None)
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Artist" / "2013 Some Album"
+    assert (filed / "01 - Title.flac").exists()
+    assert err[0] == ("warn  musicbrainz lookup failed — special homes unproven: Some Album [FLAC]")
+    notes = [line["status"] for line in _log_lines(tmp_path) if "lookup failed" in line["status"]]
+    assert notes == ["musicbrainz lookup failed — special homes unproven"]
+
+
+def test_mb_release_types_offline_returns_none(monkeypatch):
+    def offline_urlopen(request, timeout=None):
+        raise OSError("no network")
+
+    monkeypatch.setattr(fm.urllib.request, "urlopen", offline_urlopen)
+    assert fm.mb_release_types("12345678-1234-1234-1234-123456789abc") is None
+
+
+def test_non_mbid_release_id_never_queries_musicbrainz(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Bandcamp Album [FLAC]", ["01 - Title.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - Title.flac": {
+                    "artist": ["Artist"],
+                    "albumartist": ["Artist"],
+                    "album": ["Bandcamp Album"],
+                    "date": ["2021"],
+                    "musicbrainz_albumid": [BANDCAMP_URL],
+                    "tracknumber": ["1"],
+                    "title": ["Title"],
+                }
+            }
+        ),
+    )
+
+    def sentinel(release_id, timeout=10):
+        raise AssertionError("a non-MBID release id must not reach MusicBrainz")
+
+    monkeypatch.setattr(fm, "mb_release_types", sentinel)
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Artist" / "2021 Bandcamp Album"
+    assert (filed / "01 - Title.flac").exists()
+    assert not any("lookup failed" in line for line in err)
+
+
+def test_mb_compilation_secondary_alone_stays_default(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Artist Album [FLAC]", ["01 - Title.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - Title.flac": {
+                    "artist": ["Artist"],
+                    "albumartist": ["Artist"],
+                    "album": ["Artist Album"],
+                    "date": ["2014"],
+                    "musicbrainz_albumid": [MATRIX_MBID],
+                    "tracknumber": ["1"],
+                    "title": ["Title"],
+                }
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        fm,
+        "mb_release_types",
+        lambda *a, **k: {"primary": "Album", "secondary": {"Compilation"}},
+    )
+
+    code, _err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Artist" / "2014 Artist Album"
+    assert (filed / "01 - Title.flac").exists()
+    assert not (tmp_path / "library" / "_Compilations").exists()
