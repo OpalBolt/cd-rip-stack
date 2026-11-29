@@ -140,11 +140,15 @@ The encode aspect policy: an encode inherits its source's sample aspect ratio (a
 _Avoid_: square pixels, bake aspect
 
 **Staging**:
-Finished lossless rips waiting for their next step. Video stages under `/mnt/videos/rip/<type>/<Name (Year)>/d<disc>/` — one folder per title, `d<disc>` is the ripping drive so parallel drives never collide on junk labels; promotion moves finished files up into the `<Name (Year)>` folder. The `<type>` level (`movies` or `tv`) is what tells transcode a file is TV. Music stages under `/mnt/music/rip/<music source>/<album>/` — one folder per album, the source level tells `tag` how to file it; `tag` moves it into the library, so an album still in `rip/` is not yet filed. A mid-rip file still wears its junk label.
+Finished lossless rips waiting for their next step. Video stages under `/mnt/videos/rip/<type>/<Name (Year)>/d<disc>/` — one folder per title, `d<disc>` is the ripping drive so parallel drives never collide on junk labels; promotion moves finished files up into the `<Name (Year)>` folder. The `<type>` level (`movies` or `tv`) is what tells transcode a file is TV. Music stages under `/mnt/music/rip/<music source>/<album>/` — one folder per album, and `file-music` moves it into the library, so an album still in `rip/` is not yet filed. A mid-rip file still wears its junk label.
 
 **Music source**:
-Where an album came from: `cd` (a cyanrip rip), `bandcamp` (a download), or `other` (any other download). The first folder under `/mnt/music/rip/`; `cd` and `other` are autotagged by beets against MusicBrainz, `bandcamp` keeps its own tags (`beet import -A`) but still gets the library path, ReplayGain and art.
+Where an album came from: `cd` (a cyanrip rip), `bandcamp` (a download), or `other` (any other download). The first folder under `/mnt/music/rip/`; all three arrive fully tagged and file identically by their own tags — the source decides where an album waits, never how it files — with ReplayGain and art filled in only where the tags lack them.
 _Avoid_: ingestion method, origin
+
+**Filing**:
+The step that moves a staged album into the library by its own tags (ADR 0026) — trusting what its source wrote, filling in only what is missing: ReplayGain when the tags lack it, art when no image rides with the album. One atomic folder rename per album, carrying the album's provenance record and sidecars with it; a destination that already exists defers loudly, never merges.
+_Avoid_: tagging, import, autotag
 
 **Lossless folder**:
 Where `-Keep` parks lossless sources after transcode, until the encode is verified by eye and purged by hand: `lossless/<type>/<Name (Year)>/`. Never clobbered, never auto-deleted. Replaces the old flat `rip-DONE`.
@@ -274,7 +278,7 @@ The per-track rip budget in `rip music`: a track may not rip and encode longer t
 _Avoid_: timeout, watchdog, kill counter
 
 **Run log**:
-The durable event record every run appends over NFS: `logs/rip.jsonl` on the videos share for video runs, on the music share for music runs (`rip music`, `tag` — a `tag` run also logs one `filed`/`left` line per album) — one JSON object per line (`ts, run, script, software, name, phase, status, elapsed_s`). A `rip music` run logs `name` as `-` until cyanrip reports the disc's identity, then carries `Album artist - Album` from cyanrip's header on every later line; a failed run keeps `-`. A transcode run logs one timed line per part — `copy`, `merge`, `subs`, `encode` — each with its own `elapsed_s` and the part's numbers in `status` (`5744 MB at 64 MB/s`), so copy slippage and encode slippage are separable trends; a phase that dies mid-run closes with `FAIL` and its elapsed. Replaces the old 8-column text `rip.log`.
+The durable event record every run appends over NFS: `logs/rip.jsonl` on the videos share for video runs, on the music share for music runs (`rip music`, `file-music` — a `file-music` run also logs one `filed`/`left` line per album) — one JSON object per line (`ts, run, script, software, name, phase, status, elapsed_s`). A `rip music` run logs `name` as `-` until cyanrip reports the disc's identity, then carries `Album artist - Album` from cyanrip's header on every later line; a failed run keeps `-`. A transcode run logs one timed line per part — `copy`, `merge`, `subs`, `encode` — each with its own `elapsed_s` and the part's numbers in `status` (`5744 MB at 64 MB/s`), so copy slippage and encode slippage are separable trends; a phase that dies mid-run closes with `FAIL` and its elapsed. Replaces the old 8-column text `rip.log`.
 _Avoid_: verification log, event log
 
 **Raw log**:

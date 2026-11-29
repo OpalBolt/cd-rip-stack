@@ -7,6 +7,10 @@ dated heading.
 
 ## Unreleased
 
+- feat: `skive tag` is replaced by a native `skive file-music` that files
+  staged music by the tags its sources already wrote — mutagen reads,
+  nothing is re-guessed or rewritten, ReplayGain and art fill in only where
+  tags lack them — so beets, beetcamp, pylast and pillow leave the box
 - build: `scripts/info-bundle.sh` — run on any box to gather its encode
   capability into `info-bundle.txt`: VA-API entrypoints, drivers, ffmpeg
   encoders and a 10 s 1080p bench per candidate backend, so the encoder
