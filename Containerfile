@@ -21,10 +21,7 @@ RUN dnf install -y \
       mkvtoolnix ffmpeg libva-utils tesseract \
       tesseract-langpack-eng tesseract-langpack-dan libicu git \
       makemkv flac rsync \
-      gstreamer1-plugins-good \
-      gobject-introspection-devel gstreamer1-devel cairo-devel \
-      cairo-gobject-devel \
-      gcc pkgconf-pkg-config python3-devel \
+      gcc pkgconf-pkg-config \
       uv \
     && dnf clean all
 
@@ -46,15 +43,12 @@ RUN mkdir -p /opt/seconv-5.3.0 \
       | tar xz -C /opt/seconv-5.3.0 \
     && ln -sf /opt/seconv-5.3.0/seconv /usr/local/bin/seconv
 
-# Bake skive (not editable, not bind-mounted). --with pygobject builds gi
-# into the tool env so beets' replaygain runs on the same interpreter.
-# pycairo's meson can't see uv's standalone pythons (no pkg-config/sysconfig
-# metadata), so the tool env rides the distro interpreter + python3-devel.
+# Bake skive (not editable, not bind-mounted).
 # Tool env under /opt with the executable on PATH: compose run execs bare
 # `skive` (fedora's PATH skips /root/.local/bin), and a SKIVE_UID-run box
 # cannot traverse the 0700 /root that uv's default location lives under.
 COPY . /src
 RUN cd /src \
     && UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin \
-       uv tool install --python-preference only-system . --with pygobject --force \
+       uv tool install --python-preference only-system . --force \
     && rm -rf /src

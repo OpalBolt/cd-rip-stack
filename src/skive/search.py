@@ -15,7 +15,7 @@ from rich.text import Text
 
 from skive import ui
 from skive.common import ensure_share
-from skive.tag import SOURCES
+from skive.file_music import SOURCES
 
 STATES: tuple[tuple[str, str], ...] = (
     ("staging", "rip"),

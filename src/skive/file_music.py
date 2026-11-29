@@ -1,6 +1,6 @@
 """File staged music into the library by the tags its sources wrote.
 
-`file-music` replaces the beets-backed `tag`: rips and downloads arrive
+Rips and downloads arrive
 fully tagged, so filing trusts the tags (mutagen), builds the library
 path from them, and moves each staged album in with one folder rename —
 art resolved in place first: a folder image, else embedded tags, else one
@@ -9,7 +9,7 @@ atomic per album, so an interrupt never leaves a half-moved album, and a
 destination that already exists defers loudly instead of merging. Filing carries
 provenance natively: the staged validation.json is stamped per disc and its
 track list rebuilt before the rename, so the record and the .log/.cue sidecars
-ride the move (the job the beets plugin used to do).
+ride the move.
 
 Routing: an album files under its The-aware albumartist unless the tags or
 MusicBrainz say otherwise — Various Artists or a COMPILATION flag to
@@ -82,7 +82,7 @@ _SINGLE_HINT_RE = re.compile(r"(?i) - (single|ep)$")
 
 def the_aware(name: str) -> str:
     """`The Beatles` -> `Beatles, The` — the folder the library already
-    uses, so articles sort under the next word (beets' %the{} shape)."""
+    uses, so articles sort under the next word."""
     match = _ARTICLE_RE.match(name.strip())
     if match:
         return f"{match.group(2)}, {match.group(1)}"
@@ -652,7 +652,7 @@ def _rename_unmarked_sidecars(folder: Path) -> None:
 
 def _carry(folder: Path, source: str, log: RipLog) -> None:
     """Stamp filing provenance onto the staged album in place, before the
-    folder rename — the job the beets plugin did, natively: per-disc filing
+    folder rename: per-disc filing
     facts into validation.json, the track list rebuilt from the final file
     names, multi-disc sidecars given their CD<n> names. The finished record
     and the sidecars then ride the one rename into the library. A failure
