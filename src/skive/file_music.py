@@ -22,7 +22,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import time
 import traceback
 import urllib.request
@@ -32,6 +34,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from mutagen import File as mutagen_file
+from mutagen.id3 import TXXX
+from mutagen.mp4 import MP4FreeForm
 
 from skive import ui
 from skive.common import RipLog, ensure_share, sanitize
@@ -245,6 +249,203 @@ def _rename_tracks(
         path.rename(target)
 
 
+_GAIN_RE = re.compile(r"\] track_gain = ([+-]?\d+\.\d+) dB")
+_PEAK_RE = re.compile(r"\] track_peak = (\d+\.\d+)")
+
+
+def _parse_replaygain(stderr: str) -> tuple[str, str] | None:
+    """The replaygain filter's end-of-stream values, or None when ffmpeg
+    reworded them — the pinning test fails loudly on a rewording, so a
+    silent format drift can never file albums with no gain computed."""
+    gain = _GAIN_RE.search(stderr)
+    peak = _PEAK_RE.search(stderr)
+    if not (gain and peak):
+        return None
+    return gain.group(1), peak.group(1)
+
+
+def _gain_value(audio, key: str) -> str | None:
+    """Presence of *key* in any family shape — the plain key (FLAC/Vorbis),
+    the ID3 TXXX frame, the MP4 freeform atom — decoded to text. Presence
+    is all the fast path decides on; the first hit wins."""
+    for name in (key, f"TXXX:{key}", f"----:com.apple.iTunes:{key}"):
+        try:
+            value = audio.get(name)
+        except (KeyError, TypeError, AttributeError):
+            value = None
+        if value:
+            item = value[0] if isinstance(value, (list, tuple)) else value
+            if item not in (None, ""):
+                return item.decode("utf-8", "replace") if isinstance(item, bytes) else str(item)
+    return None
+
+
+def _set_gain_tag(audio, key: str, value: str) -> bool:
+    """Write one ReplayGain tag through the first tag family the object
+    accepts — FLAC/Vorbis plain key, ID3 TXXX, MP4 freeform, probed in
+    that order (a rejected write is how the family says no) — and save.
+    False when no family accepted: the file is untaggable for gain, which
+    the caller notes instead of failing the album."""
+    try:
+        audio[key] = value
+        audio.save()
+        return True
+    except Exception:  # noqa: BLE001, S110 — rejected write means: wrong family, try the next
+        pass
+    try:
+        tags = audio.tags
+        tags.delall(f"TXXX:{key}")
+        tags.add(TXXX(encoding=3, desc=key, text=[value]))
+        audio.save()
+        return True
+    except Exception:  # noqa: BLE001, S110 — see above
+        pass
+    try:
+        audio[f"----:com.apple.iTunes:{key}"] = [MP4FreeForm(value.encode())]
+        audio.save()
+        return True
+    except Exception:  # noqa: BLE001 — no family accepted: untaggable
+        return False
+
+
+def _run_ffmpeg(cmd: list[str]):
+    """The default ffmpeg runner: stderr captured for parsing and the log."""
+    return subprocess.run(cmd, check=False, capture_output=True, text=True)
+
+
+def _parsed_stderr(result, log: RipLog) -> tuple[str, str] | None:
+    """Tee the filter's stderr verbatim into the raw log (kept even on a
+    clean exit — the transcript is the only record of computed values),
+    then parse; None on a bad exit or reworded output."""
+    log.keep_raw()
+    for line in (result.stderr or "").splitlines():
+        log.raw("ffmpeg", line)
+    if result.returncode != 0:
+        return None
+    return _parse_replaygain(result.stderr)
+
+
+def _album_pass(
+    paths: list[Path], note: Callable[[str], None], log: RipLog, run
+) -> tuple[str, str] | None:
+    """One replaygain pass over the album's files concatenated — the
+    concatenated stream's track values are the album's. None (with a note)
+    on a missing ffmpeg, a bad exit, or reworded output. The temp listfile
+    rides the whole call and is deleted whatever happens."""
+    with tempfile.NamedTemporaryFile(
+        "w", suffix=".ffcat", encoding="utf-8", delete=False
+    ) as handle:
+        for path in paths:
+            escaped = str(path).replace("'", r"\'")
+            handle.write(f"file '{escaped}'\n")
+        name = handle.name
+    try:
+        cmd = [
+            "ffmpeg",
+            "-nostdin",
+            "-hide_banner",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            name,
+            "-af",
+            "replaygain",
+            "-f",
+            "null",
+            "-",
+        ]
+        try:
+            result = run(cmd)
+        except FileNotFoundError:
+            note("replaygain: ffmpeg not found")
+            return None
+        parsed = _parsed_stderr(result, log)
+        if parsed is None:
+            note("replaygain: ffmpeg output unparsed")
+        return parsed
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def _replaygain_fill(folder: Path, note: Callable[[str], None], log: RipLog, run=None) -> None:
+    """Compute and write ReplayGain in place for albums the rip left
+    without it: one ffmpeg pass per file missing track gain, one pass over
+    the album concatenated for the album values, mutagen writes per family.
+    Cyanrip rips arrive pre-tagged and take the fast path — no ffmpeg, no
+    writes — so filing stays fast. Every failure is loud (a note) and never
+    fatal: the album still files, because a missing gain must not keep a
+    whole rip out of the library."""
+    try:
+        pairs: list[tuple[Path, object]] = []
+        for path in _audio_files(folder):
+            try:
+                audio = reader(path)
+            except Exception:  # noqa: BLE001 — unrecognized format means untaggable
+                audio = None
+            if audio is None:
+                note(f"no replaygain: {path.name} untaggable")
+                continue
+            pairs.append((path, audio))
+        if not pairs or all(_gain_value(audio, "REPLAYGAIN_TRACK_GAIN") for _path, audio in pairs):
+            return
+        runner = run or _run_ffmpeg
+        tracks: dict[Path, tuple[str, str]] = {}
+        for path, audio in pairs:
+            if _gain_value(audio, "REPLAYGAIN_TRACK_GAIN"):
+                continue
+            try:
+                result = runner(
+                    [
+                        "ffmpeg",
+                        "-nostdin",
+                        "-hide_banner",
+                        "-i",
+                        str(path),
+                        "-af",
+                        "replaygain",
+                        "-f",
+                        "null",
+                        "-",
+                    ]
+                )
+            except FileNotFoundError:
+                note("replaygain: ffmpeg not found")
+                return
+            parsed = _parsed_stderr(result, log)
+            if parsed is None:
+                note("replaygain: ffmpeg output unparsed")
+                continue
+            gain, peak = parsed
+            gain_text = f"{float(gain):+.2f} dB"  # keep the + sign as ffmpeg printed it
+            peak_text = f"{float(peak):.6f}"
+            wrote = _set_gain_tag(audio, "REPLAYGAIN_TRACK_GAIN", gain_text)
+            wrote &= _set_gain_tag(audio, "REPLAYGAIN_TRACK_PEAK", peak_text)
+            if wrote:
+                tracks[path] = parsed  # raw values; the album stage formats both paths alike
+            else:
+                note(f"no replaygain: {path.name} untaggable")
+        if len(pairs) == 1:
+            # A single-file album's track values are its album values — no
+            # second pass. None when that one pass never parsed.
+            album = tracks.get(pairs[0][0])
+        else:
+            album = _album_pass([path for path, _audio in pairs], note, log, runner)
+        if album is None:
+            return
+        album_gain = f"{float(album[0]):+.2f} dB"
+        album_peak = f"{float(album[1]):.6f}"
+        for _path, audio in pairs:
+            _set_gain_tag(audio, "REPLAYGAIN_ALBUM_GAIN", album_gain)
+            _set_gain_tag(audio, "REPLAYGAIN_ALBUM_PEAK", album_peak)
+    except Exception:  # noqa: BLE001 — a fill failure never keeps the album from filing
+        note("replaygain fill failed")
+        log.keep_raw()
+        for line in traceback.format_exc().splitlines():
+            log.raw("file-music", line)
+
+
 def _note(log: RipLog, source: str, album_name: str) -> Callable[[str], None]:
     """One loud line per album: a run-log note plus a stderr warning, both
     naming the album. Later filing slices reuse this for their warnings."""
@@ -374,7 +575,9 @@ def _carry(folder: Path, source: str, log: RipLog) -> None:
             log.raw("file-music", line)
 
 
-def _file_album(folder: Path, source: str, library: Path, log: RipLog) -> tuple[str, str | None]:
+def _file_album(
+    folder: Path, source: str, library: Path, log: RipLog, run=None
+) -> tuple[str, str | None]:
     """File one staged album folder. Returns ("filed", None) or
     ("left", reason) — the album is never merged or half-moved."""
     audios = [
@@ -408,6 +611,7 @@ def _file_album(folder: Path, source: str, library: Path, log: RipLog) -> tuple[
             "left",
             f"{destination} already exists — never merged, still in staging",
         )
+    _replaygain_fill(folder, note, log, run)
     _rename_tracks(audios, with_artist, meta)
     _carry(folder, source, log)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -418,9 +622,14 @@ def _file_album(folder: Path, source: str, library: Path, log: RipLog) -> tuple[
     return "filed", None
 
 
-def file_music(args) -> None:
+def file_music(args, run=None) -> None:
     """File staged music sources into the library and record each album's
-    outcome in the run log."""
+    outcome in the run log.
+
+    Args:
+        args: The parsed CLI arguments
+        run: ffmpeg runner seam for tests (default: the real subprocess)
+    """
     music_mnt = os.environ.get("MUSIC_MOUNT", "/mnt/music")
     ensure_share(music_mnt, "MUSIC_MOUNT")
 
@@ -449,7 +658,7 @@ def file_music(args) -> None:
             folders = [folder for folder in _album_folders(rip_dir / source) if _has_audio(folder)]
             for folder in folders:
                 try:
-                    status, reason = _file_album(folder, source, library, log)
+                    status, reason = _file_album(folder, source, library, log, run)
                 except KeyboardInterrupt:
                     # The in-flight album was never moved — it stays whole
                     # in staging, so it counts as left, then the run ends.

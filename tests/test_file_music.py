@@ -37,13 +37,18 @@ def _log_lines(root: Path) -> list[dict]:
     return [json.loads(line) for line in (root / "logs" / "rip.jsonl").read_text().splitlines()]
 
 
-def _run(tmp_path, monkeypatch, capsys, args=None):
-    """Run file-music over a temporary share; return (exit, stderr lines)."""
+def _run(tmp_path, monkeypatch, capsys, args=None, run=None, gain_writes=None):
+    """Run file-music over a temporary share; return (exit, stderr lines).
+
+    Default fakes — the recorded ffmpeg output plus a no-op tag writer —
+    keep the pre-ReplayGain tests' exact stderr while the fill runs; tests
+    that care pass their own `run` / `gain_writes`."""
     monkeypatch.setenv("MUSIC_MOUNT", str(tmp_path))
+    monkeypatch.setattr(fm, "_set_gain_tag", gain_writes or (lambda audio, key, value: True))
     code = 0
     with patch("skive.file_music.ensure_share"):
         try:
-            file_music_cmd(args or FakeArgs())
+            file_music_cmd(args or FakeArgs(), run=run or _sample_run)
         except SystemExit as exc:
             code = exc.code
     return code, capsys.readouterr().err.splitlines()
@@ -829,3 +834,230 @@ def test_mb_compilation_secondary_alone_stays_default(tmp_path, monkeypatch, cap
     filed = tmp_path / "library" / "Artist" / "2014 Artist Album"
     assert (filed / "01 - Title.flac").exists()
     assert not (tmp_path / "library" / "_Compilations").exists()
+
+
+# --- slice 04: replaygain fill-in ---
+
+FFMPEG_STDERR = (
+    "[Parsed_replaygain_0 @ 0x7f73b4001d00] track_gain = +6.28 dB\n"
+    "[Parsed_replaygain_0 @ 0x7f73b4001d00] track_peak = 0.088367\n"
+)
+
+
+def _sample_run(cmd):
+    """Fake ffmpeg run returning the recorded 9.x end-of-stream output."""
+    return SimpleNamespace(returncode=0, stderr=FFMPEG_STDERR)
+
+
+def test_replaygain_parse_pins_the_filter_output():
+    """The exact recorded end-of-stream lines parse; a rewording (here the
+    filter prefix dropped) must not parse — the format is pinned."""
+    assert fm._parse_replaygain(FFMPEG_STDERR) == ("+6.28", "0.088367")
+    assert fm._parse_replaygain("track gain = 6.28 dB") is None
+    assert fm._parse_replaygain("") is None
+
+
+def test_replaygain_fast_path_never_runs_ffmpeg(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Abbey Road [FLAC]", ["01 - A.flac", "02 - B.flac"])
+    tagged = {**BEATLES, "REPLAYGAIN_TRACK_GAIN": "-1.11 dB"}
+    monkeypatch.setattr(fm, "reader", _reader({"01 - A.flac": tagged, "02 - B.flac": tagged}))
+    calls = []
+
+    def spying(cmd):
+        calls.append(cmd)
+        return _sample_run(cmd)
+
+    code, err = _run(tmp_path, monkeypatch, capsys, run=spying)
+
+    assert code == 0
+    assert calls == []  # every cyanrip rip arrives pre-tagged: no ffmpeg, no notes
+    assert err[0] == "ok    filed Abbey Road [FLAC]"
+    assert not any("replaygain" in line for line in err)
+
+
+def test_file_music_without_run_argument_still_files_pretagged(tmp_path, monkeypatch, capsys):
+    """file_music(FakeArgs()) with no run argument works: the fast path
+    never launches the real ffmpeg seam, so the default stays unexercised
+    (a stray invocation would fail on the non-audio stand-ins and warn)."""
+    _stage_album(tmp_path, "cd", "Abbey Road [FLAC]", ["01 - A.flac"])
+    tagged = {**BEATLES, "REPLAYGAIN_TRACK_GAIN": "-1.11 dB"}
+    monkeypatch.setattr(fm, "reader", _reader({"01 - A.flac": tagged}))
+    monkeypatch.setenv("MUSIC_MOUNT", str(tmp_path))
+
+    with patch("skive.file_music.ensure_share"):
+        file_music_cmd(FakeArgs())
+
+    filed = tmp_path / "library" / "Beatles, The" / "1969 Abbey Road"
+    assert (filed / "01 - Come Together.flac").exists()
+    assert capsys.readouterr().err.splitlines()[0] == "ok    filed Abbey Road [FLAC]"
+
+
+def test_replaygain_fill_writes_track_and_album_values(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Abbey Road [FLAC]", ["01 - A.flac", "02 - B.flac"])
+    monkeypatch.setattr(fm, "reader", _reader({"01 - A.flac": BEATLES, "02 - B.flac": BEATLES}))
+    writes = []
+
+    def recording(audio, key, value):
+        writes.append((key, value))
+        return True
+
+    code, err = _run(tmp_path, monkeypatch, capsys, gain_writes=recording)
+
+    assert code == 0
+    assert err[0] == "ok    filed Abbey Road [FLAC]"
+    # track pair once per file, album pair once per file
+    assert writes.count(("REPLAYGAIN_TRACK_GAIN", "+6.28 dB")) == 2
+    assert writes.count(("REPLAYGAIN_TRACK_PEAK", "0.088367")) == 2
+    assert writes.count(("REPLAYGAIN_ALBUM_GAIN", "+6.28 dB")) == 2
+    assert writes.count(("REPLAYGAIN_ALBUM_PEAK", "0.088367")) == 2
+    run_id = _log_lines(tmp_path)[0]["run"]
+    raw = (tmp_path / "logs" / "raw" / f"{run_id}.jsonl").read_text()
+    assert '"tool": "ffmpeg"' in raw and "track_gain = +6.28 dB" in raw
+
+
+def test_replaygain_single_file_album_runs_one_pass(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Abbey Road [FLAC]", ["01 - A.flac"])
+    monkeypatch.setattr(fm, "reader", _reader({"01 - A.flac": BEATLES}))
+    calls = []
+    writes = []
+
+    def counting(cmd):
+        calls.append(cmd)
+        return _sample_run(cmd)
+
+    def recording(audio, key, value):
+        writes.append(key)
+        return True
+
+    code, _err = _run(tmp_path, monkeypatch, capsys, run=counting, gain_writes=recording)
+
+    assert code == 0
+    assert len(calls) == 1  # the track pass; a single file's track values are its album's
+    assert len(writes) == 4
+    assert "REPLAYGAIN_ALBUM_GAIN" in writes and "REPLAYGAIN_ALBUM_PEAK" in writes
+
+
+def test_replaygain_album_pass_cmd_listfile_and_cleanup(tmp_path, monkeypatch, capsys):
+    album = _stage_album(tmp_path, "cd", "Abbey Road [FLAC]", ["01 - A.flac", "02 - B.flac"])
+    monkeypatch.setattr(fm, "reader", _reader({"01 - A.flac": BEATLES, "02 - B.flac": BEATLES}))
+    cmds = []
+    listfiles = []
+
+    def spying(cmd):
+        cmd = list(cmd)
+        cmds.append(cmd)
+        if "concat" in cmd:
+            listfile = Path(cmd[cmd.index("-i") + 1])
+            listfiles.append((listfile, listfile.read_text()))
+        return _sample_run(cmd)
+
+    code, _err = _run(tmp_path, monkeypatch, capsys, run=spying)
+
+    assert code == 0
+    concat = next(cmd for cmd in cmds if "concat" in cmd)
+    assert concat == [
+        "ffmpeg",
+        "-nostdin",
+        "-hide_banner",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        concat[concat.index("-i") + 1],
+        "-af",
+        "replaygain",
+        "-f",
+        "null",
+        "-",
+    ]
+    listfile, text = listfiles[0]
+    assert text.splitlines() == [
+        f"file '{album / '01 - A.flac'}'",
+        f"file '{album / '02 - B.flac'}'",
+    ]
+    assert not listfile.exists()  # the temp listfile never outlives the fill
+
+
+def test_replaygain_unparsed_output_notes_but_still_files(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Abbey Road [FLAC]", ["01 - A.flac"])
+    monkeypatch.setattr(fm, "reader", _reader({"01 - A.flac": BEATLES}))
+    reworded = SimpleNamespace(returncode=0, stderr="track gain = 6.28 dB\n")
+
+    code, err = _run(tmp_path, monkeypatch, capsys, run=lambda cmd: reworded)
+
+    assert code == 0
+    assert any("replaygain: ffmpeg output unparsed" in line for line in err)
+    assert (
+        tmp_path / "library" / "Beatles, The" / "1969 Abbey Road" / "01 - Come Together.flac"
+    ).exists()
+    assert err[-1].startswith("ok    1 filed")
+
+
+def test_replaygain_missing_ffmpeg_notes_but_still_files(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Abbey Road [FLAC]", ["01 - A.flac"])
+    monkeypatch.setattr(fm, "reader", _reader({"01 - A.flac": BEATLES}))
+
+    def missing(cmd):
+        raise FileNotFoundError("ffmpeg")
+
+    code, err = _run(tmp_path, monkeypatch, capsys, run=missing)
+
+    assert code == 0
+    assert any("replaygain: ffmpeg not found" in line for line in err)
+    assert (
+        tmp_path / "library" / "Beatles, The" / "1969 Abbey Road" / "01 - Come Together.flac"
+    ).exists()
+    assert err[-1].startswith("ok    1 filed")
+
+
+def test_replaygain_unreadable_file_noted_and_others_filled(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Abbey Road [FLAC]", ["01 - A.flac", "02 - B.flac"])
+
+    def sparse_reader(path, easy=False):
+        # easy=False mirrors mutagen.File's own default: the fill calls
+        # reader(path) with no easy kwarg, filing calls with easy=True
+        if not easy and Path(path).name == "02 - B.flac":
+            return None  # mutagen does not recognize the format
+        return BEATLES
+
+    monkeypatch.setattr(fm, "reader", sparse_reader)
+    writes = []
+
+    def recording(audio, key, value):
+        writes.append(key)
+        return True
+
+    code, err = _run(tmp_path, monkeypatch, capsys, gain_writes=recording)
+
+    assert code == 0
+    assert any("no replaygain: 02 - B.flac untaggable" in line for line in err)
+    # the readable file still gets its track pair and the album pair
+    assert len(writes) == 4
+    assert "REPLAYGAIN_TRACK_GAIN" in writes and "REPLAYGAIN_ALBUM_GAIN" in writes
+    assert err[-1].startswith("ok    1 filed")
+
+
+def test_replaygain_writes_real_flac_and_mp3_tags(tmp_path):
+    """The family write seam and the three-candidate read against real
+    mutagen objects, on tiny committed sine-wave fixtures (copied out so
+    the committed files stay untouched)."""
+    fixtures = Path(__file__).parent / "fixtures" / "music"
+    for name in ("01 - Signal.flac", "02 - Signal.mp3"):
+        path = tmp_path / name
+        path.write_bytes((fixtures / name).read_bytes())
+        audio = fm.reader(path)
+        assert fm._set_gain_tag(audio, "REPLAYGAIN_TRACK_GAIN", "-1.25 dB") is True
+        reread = fm.reader(path)
+        value = fm._gain_value(reread, "REPLAYGAIN_TRACK_GAIN")
+        if path.suffix == ".flac":
+            assert value == "-1.25 dB"
+        else:
+            assert value is not None  # the TXXX frame; str() is the frame, not the text
+        assert fm._set_gain_tag(reread, "REPLAYGAIN_TRACK_GAIN", "-2.50 dB") is True
+        final = fm.reader(path)
+        if path.suffix == ".flac":
+            assert final.get("REPLAYGAIN_TRACK_GAIN") == ["-2.50 dB"]  # replaced, no duplicate
+        else:
+            frames = final.tags.getall("TXXX:REPLAYGAIN_TRACK_GAIN")
+            assert len(frames) == 1 and frames[0].text == ["-2.50 dB"]
