@@ -4,7 +4,10 @@
 fully tagged, so filing trusts the tags (mutagen), builds the library
 path from them, and moves each staged album in with one folder rename —
 atomic per album, so an interrupt never leaves a half-moved album, and a
-destination that already exists defers loudly instead of merging.
+destination that already exists defers loudly instead of merging. Filing carries
+provenance natively: the staged validation.json is stamped per disc and its
+track list rebuilt before the rename, so the record and the .log/.cue sidecars
+ride the move (the job the beets plugin used to do).
 """
 
 from __future__ import annotations
@@ -13,12 +16,23 @@ import os
 import re
 import sys
 import time
+import traceback
+from collections.abc import Callable
+from datetime import date
 from pathlib import Path
+from urllib.parse import urlparse
 
 from mutagen import File as mutagen_file
 
 from skive import ui
 from skive.common import RipLog, ensure_share, sanitize
+from skive.validation import (
+    VALIDATION_FILENAME,
+    album_document,
+    load_validation,
+    merge_album_document,
+    write_validation,
+)
 
 SOURCES = ("cd", "other", "bandcamp")
 AUDIO_EXTENSIONS = frozenset(
@@ -39,6 +53,8 @@ AUDIO_EXTENSIONS = frozenset(
 reader = mutagen_file
 
 _ARTICLE_RE = re.compile(r"^(the|a)\s+(.+)$", re.IGNORECASE)
+_URL_RE = re.compile(r"https?://[^\s<>\"']+")
+_DISC_SIDECAR_RE = re.compile(r"\s+CD\d+(?:\s+\(\d+\))?$", re.IGNORECASE)
 
 
 def the_aware(name: str) -> str:
@@ -143,7 +159,136 @@ def _rename_tracks(audios: list[tuple[Path, object]]) -> None:
         path.rename(target)
 
 
-def _file_album(folder: Path, library: Path) -> tuple[str, str | None]:
+def _note(log: RipLog, source: str, album_name: str) -> Callable[[str], None]:
+    """One loud line per album: a run-log note plus a stderr warning, both
+    naming the album. Later filing slices reuse this for their warnings."""
+
+    def note(text: str) -> None:
+        log.name = album_name
+        log.note(source, text, echo=False)
+        ui.warn(f"{text}: {album_name}")
+
+    return note
+
+
+def _duration(audio: object) -> int | None:
+    """Track seconds from mutagen's info block, None-safe: test fakes are
+    plain dicts without .info, and an unreadable length stays unknown."""
+    length = getattr(getattr(audio, "info", None), "length", None)
+    if length is None:
+        return None
+    try:
+        return round(float(length))
+    except (TypeError, ValueError):
+        return None
+
+
+def _release_id(old: dict | None, audios: list[tuple[Path, object]], source: str) -> str | None:
+    """The release id for the record: the staged document's, else a
+    MusicBrainz album id from the tags, else — Bandcamp only, which has no
+    MBID — the release URL from the tags. None is fine; no guessing."""
+    if old and old.get("release"):
+        return old["release"]
+    for _path, audio in audios:
+        mbid = _first(audio, "musicbrainz_albumid")
+        if mbid:
+            return mbid
+    if source == "bandcamp":
+        for _path, audio in audios:
+            for field in ("comment", "comments", "url", "website"):
+                value = _first(audio, field)
+                match = _URL_RE.search(value) if value else None
+                if match and "bandcamp.com" in urlparse(match.group(0)).netloc:
+                    return match.group(0).rstrip(".,)")
+    return None
+
+
+def _has_disc_marker(stem: str) -> bool:
+    return _DISC_SIDECAR_RE.search(stem) is not None
+
+
+def _unique_sidecar_target(folder: Path, name: str) -> Path:
+    """Return a non-existing target, retaining both files on a collision."""
+    target = folder / name
+    if not target.exists():
+        return target
+    base, suffix = target.stem, target.suffix
+    number = 2
+    while True:
+        candidate = folder / f"{base} ({number}){suffix}"
+        if not candidate.exists():
+            return candidate
+        number += 1
+
+
+def _rename_unmarked_sidecars(folder: Path) -> None:
+    """Bring old single-disc sidecars into the multi-disc naming form, in
+    place before the move — a two-disc album never files with an unmarked
+    log."""
+    for suffix in (".log", ".cue"):
+        for sidecar in list(folder.glob(f"*{suffix}")):
+            if _has_disc_marker(sidecar.stem):
+                continue
+            target_name = f"{sidecar.stem} CD1{sidecar.suffix}"
+            sidecar.replace(_unique_sidecar_target(folder, target_name))
+
+
+def _carry(folder: Path, source: str, log: RipLog) -> None:
+    """Stamp filing provenance onto the staged album in place, before the
+    folder rename — the job the beets plugin did, natively: per-disc filing
+    facts into validation.json, the track list rebuilt from the final file
+    names, multi-disc sidecars given their CD<n> names. The finished record
+    and the sidecars then ride the one rename into the library. A failure
+    here is loud but never fatal: the album still files."""
+    note = _note(log, source, folder.name)
+    try:
+        path = folder / VALIDATION_FILENAME
+        old = load_validation(path)
+        audios = [
+            (path, audio)
+            for path, audio in ((p, reader(p, easy=True)) for p in _audio_files(folder))
+            if audio is not None
+        ]
+        today = date.today().isoformat()
+        staged_discs = old.get("discs") if old else None
+        discs = None
+        if isinstance(staged_discs, dict) and staged_discs:
+            discs = {}
+            for number, entry in staged_discs.items():
+                if isinstance(entry, dict):
+                    entry = dict(entry)
+                    entry.update({"tag_run": log.run, "filed_at": today, "mode": "file-music"})
+                    discs[str(number)] = entry
+        tracks = [
+            {
+                "file": path.name,
+                "dur_s": _duration(audio),
+                "format": path.suffix.lstrip(".").upper(),
+            }
+            for path, audio in audios
+        ]
+        doc = album_document(
+            source,
+            _release_id(old, audios, source),
+            tracks,
+            tag_run=log.run,
+            filing_date=today,
+            mode="file-music",
+            reconstructed=False,
+            discs=discs,
+        )
+        merged = merge_album_document(old or {}, doc)
+        write_validation(path, merged)
+        if len(merged["discs"]) > 1:
+            _rename_unmarked_sidecars(folder)
+    except Exception:  # noqa: BLE001 — one bad record never kills the move
+        note("provenance carry failed")
+        log.keep_raw()
+        for line in traceback.format_exc().splitlines():
+            log.raw("file-music", line)
+
+
+def _file_album(folder: Path, source: str, library: Path, log: RipLog) -> tuple[str, str | None]:
     """File one staged album folder. Returns ("filed", None) or
     ("left", reason) — the album is never merged or half-moved."""
     audios = [
@@ -161,6 +306,7 @@ def _file_album(folder: Path, library: Path) -> tuple[str, str | None]:
             f"{destination} already exists — never merged, still in staging",
         )
     _rename_tracks(audios)
+    _carry(folder, source, log)
     destination.parent.mkdir(parents=True, exist_ok=True)
     # One rename for the whole folder: the move is atomic, sidecars and
     # validation.json ride along, and cyanrip's folder shape is preserved
@@ -200,7 +346,7 @@ def file_music(args) -> None:
             folders = [folder for folder in _album_folders(rip_dir / source) if _has_audio(folder)]
             for folder in folders:
                 try:
-                    status, reason = _file_album(folder, library)
+                    status, reason = _file_album(folder, source, library, log)
                 except KeyboardInterrupt:
                     # The in-flight album was never moved — it stays whole
                     # in staging, so it counts as left, then the run ends.

@@ -1,7 +1,9 @@
 """Tests for file_music.py — no NAS, fake readers, tiny non-audio files."""
 
 import json
+from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import skive.file_music as fm
@@ -279,6 +281,188 @@ def test_single_source_flag_files_only_that_source(tmp_path, monkeypatch, capsys
     assert code == 0
     assert (tmp_path / "library" / "Band" / "2011 Band Album" / "01 - B.flac").exists()
     assert (tmp_path / "rip" / "cd" / "Album [FLAC]" / "01 - A.flac").exists()
+
+
+class InfoAudio(dict):
+    """A fake easy-tag dict that also carries mutagen's .info block."""
+
+    def __init__(self, tags, length):
+        super().__init__(tags)
+        self.info = SimpleNamespace(length=length)
+
+
+def test_carry_stamps_facts_and_rebuilds_tracks(tmp_path, monkeypatch, capsys):
+    album = _stage_album(tmp_path, "cd", "Abbey Road [FLAC]", ["01 - Come Together.flac"])
+    (album / "validation.json").write_text(
+        json.dumps(
+            {
+                "kind": "album",
+                "source": "cd",
+                "release": "mb-xyz",
+                "tracks": [],
+                "discs": {"1": {"rip_run": "rip-1"}},
+                "reconstructed": False,
+            }
+        )
+    )
+    (album / "cyanrip.log").write_text("log")
+    (album / "disc.cue").write_text("cue")
+    monkeypatch.setattr(fm, "reader", _reader({"01 - Come Together.flac": BEATLES}))
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Beatles, The" / "1969 Abbey Road"
+    doc = json.loads((filed / "validation.json").read_text())
+    run = _log_lines(tmp_path)[0]["run"]
+    assert doc["discs"]["1"] == {
+        "rip_run": "rip-1",
+        "tag_run": run,
+        "filed_at": date.today().isoformat(),
+        "mode": "file-music",
+    }
+    assert doc["tracks"] == [{"file": "01 - Come Together.flac", "dur_s": None, "format": "FLAC"}]
+    assert doc["release"] == "mb-xyz"
+    assert (filed / "cyanrip.log").exists()
+    assert (filed / "disc.cue").exists()
+    assert err[0] == "ok    filed Abbey Road [FLAC]"
+
+
+def test_bandcamp_album_without_record_mints_one(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "bandcamp", "Artist - Album", ["01 - Song.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - Song.flac": {
+                    "artist": ["Artist"],
+                    "album": ["Album"],
+                    "date": ["2020"],
+                    "tracknumber": ["1"],
+                    "title": ["Song"],
+                    "comment": ["Downloaded from https://artist.bandcamp.com/album/release"],
+                }
+            }
+        ),
+    )
+
+    code, _err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    doc = json.loads(
+        (tmp_path / "library" / "Artist" / "2020 Album" / "validation.json").read_text()
+    )
+    run = _log_lines(tmp_path)[0]["run"]
+    assert doc["source"] == "bandcamp"
+    assert doc["release"] == "https://artist.bandcamp.com/album/release"
+    assert doc["tracks"] == [{"file": "01 - Song.flac", "dur_s": None, "format": "FLAC"}]
+    assert doc["discs"]["1"] == {
+        "tag_run": run,
+        "filed_at": date.today().isoformat(),
+        "mode": "file-music",
+    }
+
+
+def test_multi_disc_album_gets_cd_marked_sidecars(tmp_path, monkeypatch, capsys):
+    album = _stage_album(tmp_path, "cd", "Greatest Hits [FLAC]", ["01 - A.flac", "02 - B.flac"])
+    (album / "validation.json").write_text(
+        json.dumps(
+            {
+                "kind": "album",
+                "source": "cd",
+                "release": None,
+                "tracks": [],
+                "discs": {"1": {"rip_run": "rip-1"}, "2": {"rip_run": "rip-2"}},
+                "reconstructed": False,
+            }
+        )
+    )
+    (album / "cyanrip.log").write_text("all")
+    (album / "cyanrip CD2.log").write_text("two")
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - A.flac": {
+                    **BEATLES,
+                    "album": ["Greatest Hits"],
+                    "tracknumber": ["1"],
+                    "title": ["A"],
+                },
+                "02 - B.flac": {
+                    **BEATLES,
+                    "album": ["Greatest Hits"],
+                    "tracknumber": ["2"],
+                    "title": ["B"],
+                },
+            }
+        ),
+    )
+
+    code, _err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Beatles, The" / "1969 Greatest Hits"
+    assert (filed / "cyanrip CD1.log").exists()
+    assert (filed / "cyanrip CD2.log").exists()
+    assert not (filed / "cyanrip.log").exists()
+    doc = json.loads((filed / "validation.json").read_text())
+    run = _log_lines(tmp_path)[0]["run"]
+    assert set(doc["discs"]) == {"1", "2"}
+    for number in ("1", "2"):
+        assert doc["discs"][number]["tag_run"] == run
+        assert doc["discs"][number]["mode"] == "file-music"
+        assert doc["discs"][number]["filed_at"] == date.today().isoformat()
+
+
+def test_carry_failure_never_kills_the_move(tmp_path, monkeypatch, capsys):
+    album = _stage_album(tmp_path, "cd", "Abbey Road [FLAC]", ["01 - Come Together.flac"])
+    monkeypatch.setattr(fm, "reader", _reader({"01 - Come Together.flac": BEATLES}))
+
+    def failing_write(path, doc):
+        raise RuntimeError("cannot write the record")
+
+    monkeypatch.setattr(fm, "write_validation", failing_write)
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Beatles, The" / "1969 Abbey Road"
+    assert (filed / "01 - Come Together.flac").exists()
+    assert not album.exists()
+    assert err[0].startswith("warn  provenance carry failed: Abbey Road [FLAC]")
+    assert err[1] == "ok    filed Abbey Road [FLAC]"
+    run = _log_lines(tmp_path)[0]["run"]
+    raw = (tmp_path / "logs" / "raw" / f"{run}.jsonl").read_text()
+    assert "RuntimeError" in raw and "cannot write the record" in raw
+
+
+def test_durations_read_through_the_tolerant_helper(tmp_path, monkeypatch, capsys):
+    _stage_album(tmp_path, "cd", "Album [FLAC]", ["01 - A.flac", "02 - B.flac"])
+    tags = {"artist": ["Artist"], "album": ["Album"], "date": ["2020"]}
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - A.flac": InfoAudio({**tags, "tracknumber": ["1"], "title": ["A"]}, 199.4),
+                "02 - B.flac": {**tags, "tracknumber": ["2"], "title": ["B"]},
+            }
+        ),
+    )
+
+    code, _err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    doc = json.loads(
+        (tmp_path / "library" / "Artist" / "2020 Album" / "validation.json").read_text()
+    )
+    assert doc["tracks"] == [
+        {"file": "01 - A.flac", "dur_s": 199, "format": "FLAC"},
+        {"file": "02 - B.flac", "dur_s": None, "format": "FLAC"},
+    ]
 
 
 def test_file_music_argparse_rejects_unknown_source():
