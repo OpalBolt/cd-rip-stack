@@ -746,11 +746,14 @@ def _file_album(
 ) -> tuple[str, str | None]:
     """File one staged album folder. Returns ("filed", None) or
     ("left", reason) — the album is never merged or half-moved."""
-    audios = [
-        (path, audio)
-        for path, audio in ((path, reader(path, easy=True)) for path in _audio_files(folder))
-        if audio is not None
-    ]
+    audios: list[tuple[Path, object]] = []
+    for path in _audio_files(folder):
+        try:
+            audio = reader(path, easy=True)
+        except Exception:  # noqa: BLE001 — mutagen raises on a corrupt file; the album stays whole
+            return "left", f"unreadable {path.name} — still in staging"
+        if audio is not None:
+            audios.append((path, audio))
     meta = _album_meta(audios)
     if meta is None or not (meta.get("albumartist") or meta.get("artist")):
         return "left", "no readable tags — still in staging"

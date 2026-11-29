@@ -7,6 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from mutagen.flac import error as FlacError
+
 import skive.file_music as fm
 from skive.file_music import file_music as file_music_cmd
 
@@ -335,6 +337,32 @@ def test_carry_stamps_facts_and_rebuilds_tracks(tmp_path, monkeypatch, capsys):
     assert (filed / "cyanrip.log").exists()
     assert (filed / "disc.cue").exists()
     assert err[0] == "ok    filed Abbey Road [FLAC]"
+
+
+def test_corrupt_track_leaves_album_whole_and_run_alive(tmp_path, monkeypatch, capsys):
+    """mutagen raises (rather than returning None) on a truncated FLAC —
+    the run must survive, the album stays whole in staging, loudly."""
+    _stage_album(tmp_path, "cd", "Broken Album [FLAC]", ["01 - Good.flac", "05 - Broken.flac"])
+    _stage_album(tmp_path, "cd", "Fine Album [FLAC]", ["01 - Fine.flac"])
+
+    def raising_reader(path, easy=True):
+        if Path(path).name == "05 - Broken.flac":
+            raise FlacError("file said 4 bytes, read 0 bytes")
+        return {"01 - Good.flac": BEATLES, "01 - Fine.flac": BEATLES}[Path(path).name]
+
+    monkeypatch.setattr(fm, "reader", raising_reader)
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    broken = tmp_path / "rip" / "cd" / "Broken Album [FLAC]"
+    assert (broken / "01 - Good.flac").exists()
+    assert (broken / "05 - Broken.flac").exists()
+    assert any("unreadable 05 - Broken.flac" in line for line in err)
+    # the run kept going: the album beside it still filed
+    assert (
+        tmp_path / "library" / "Beatles, The" / "1969 Abbey Road" / "01 - Come Together.flac"
+    ).exists()
 
 
 def test_bandcamp_zip_is_unpacked_and_filed(tmp_path, monkeypatch, capsys):

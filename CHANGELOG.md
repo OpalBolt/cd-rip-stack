@@ -7,6 +7,10 @@ dated heading.
 
 ## Unreleased
 
+- fix: `skive file-music` no longer crashes on a truncated track —
+  mutagen raises where it returns None for unreadable files, so the
+  reader now treats a raising file as a loud left: the album stays
+  whole in staging with the file named, the run carries on
 - feat: `skive file-music` unpacks the raw Bandcamp zips an owner drops
   into `rip/bandcamp/` — each album lands beside its zip, the zip deleted
   only once the folder stands, a broken zip kept whole with a loud note —
