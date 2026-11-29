@@ -1,6 +1,7 @@
 """Tests for file_music.py — no NAS, fake readers, tiny non-audio files."""
 
 import json
+import zipfile
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -334,6 +335,96 @@ def test_carry_stamps_facts_and_rebuilds_tracks(tmp_path, monkeypatch, capsys):
     assert (filed / "cyanrip.log").exists()
     assert (filed / "disc.cue").exists()
     assert err[0] == "ok    filed Abbey Road [FLAC]"
+
+
+def test_bandcamp_zip_is_unpacked_and_filed(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "rip" / "bandcamp"
+    source.mkdir(parents=True)
+    with zipfile.ZipFile(source / "Artist - Album.zip", "w") as zf:
+        zf.writestr("Artist - Album - 01 Song.flac", b"not really audio")
+        zf.writestr("cover.jpg", b"not really art")
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "Artist - Album - 01 Song.flac": {
+                    "artist": ["Artist"],
+                    "album": ["Album"],
+                    "date": ["2020"],
+                    "tracknumber": ["1"],
+                    "title": ["Song"],
+                }
+            }
+        ),
+    )
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Artist" / "2020 Album"
+    assert (filed / "01 - Song.flac").exists()
+    assert (filed / "cover.jpg").exists()
+    assert not (source / "Artist - Album.zip").exists()
+    assert not list(source.iterdir())
+    assert any("unzipped" in line for line in err)
+
+
+def test_bandcamp_zip_with_one_root_folder_files_flat(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "rip" / "bandcamp"
+    source.mkdir(parents=True)
+    with zipfile.ZipFile(source / "Artist - Album.zip", "w") as zf:
+        zf.writestr("Artist - Album/01 Song.flac", b"not really audio")
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 Song.flac": {
+                    "artist": ["Artist"],
+                    "album": ["Album"],
+                    "date": ["2020"],
+                    "tracknumber": ["1"],
+                    "title": ["Song"],
+                }
+            }
+        ),
+    )
+
+    code, _err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    assert (tmp_path / "library" / "Artist" / "2020 Album" / "01 - Song.flac").exists()
+    assert not (source / "Artist - Album.zip").exists()
+    assert not list(source.iterdir())
+
+
+def test_unreadable_bandcamp_zip_is_left_whole(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "rip" / "bandcamp"
+    source.mkdir(parents=True)
+    (source / "Broken.zip").write_bytes(b"not a zip")
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    assert (source / "Broken.zip").exists()
+    assert [entry.name for entry in source.iterdir()] == ["Broken.zip"]
+    assert any("unreadable" in line for line in err)
+
+
+def test_zip_whose_album_folder_exists_keeps_the_zip(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "rip" / "bandcamp"
+    source.mkdir(parents=True)
+    _stage_album(tmp_path, "bandcamp", "Artist - Album", ["01 Song.flac"])
+    with zipfile.ZipFile(source / "Artist - Album.zip", "w") as zf:
+        zf.writestr("Artist - Album - 01 Song.flac", b"not really audio")
+    monkeypatch.setattr(fm, "reader", _reader({}))
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    assert (source / "Artist - Album.zip").exists()
+    assert any("already in staging" in line for line in err)
 
 
 def test_bandcamp_album_without_record_mints_one(tmp_path, monkeypatch, capsys):

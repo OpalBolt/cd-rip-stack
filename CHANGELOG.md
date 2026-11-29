@@ -7,6 +7,10 @@ dated heading.
 
 ## Unreleased
 
+- feat: `skive file-music` unpacks the raw Bandcamp zips an owner drops
+  into `rip/bandcamp/` — each album lands beside its zip, the zip deleted
+  only once the folder stands, a broken zip kept whole with a loud note —
+  so a Bandcamp purchase reaches the library by dropping the zip in
 - feat: `skive tag` is replaced by a native `skive file-music` that files
   staged music by the tags its sources already wrote — mutagen reads,
   nothing is re-guessed or rewritten, ReplayGain and art fill in only where

@@ -1,7 +1,8 @@
 """File staged music into the library by the tags its sources wrote.
 
 Rips and downloads arrive
-fully tagged, so filing trusts the tags (mutagen), builds the library
+fully tagged — a raw Bandcamp zip is unpacked in staging first — so filing
+trusts the tags (mutagen), builds the library
 path from them, and moves each staged album in with one folder rename —
 art resolved in place first: a folder image, else embedded tags, else one
 Cover Art Archive fetch, saved as cover.jpg beside the tracks.
@@ -24,12 +25,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import traceback
 import urllib.request
+import zipfile
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -127,6 +130,39 @@ def _album_folders(source_dir: Path) -> list[Path]:
     return sorted(
         (entry for entry in source_dir.iterdir() if entry.is_dir()), key=lambda entry: entry.name
     )
+
+
+def _unzip_albums(source_dir: Path, log: RipLog) -> None:
+    """Unpack the raw Bandcamp zips an owner drops into staging, each
+    into the album folder filing then moves. Bandcamp ships both shapes
+    — flat, and one root folder — so a lone root folder is hoisted. The
+    zip is deleted only once its folder stands; a broken zip stays
+    whole, and a half-unpacked folder never survives the step, so
+    filing can never move a partial album."""
+    for archive in sorted(p for p in source_dir.iterdir() if p.suffix.lower() == ".zip"):
+        note = _note(log, "bandcamp", archive.name)
+        pending = source_dir / f".unzip-{archive.stem}"
+        # An interrupted earlier run left this half-unpacked — start clean.
+        shutil.rmtree(pending, ignore_errors=True)
+        try:
+            with zipfile.ZipFile(archive) as zf:
+                zf.extractall(pending)
+            children = list(pending.iterdir())
+            inner = children[0] if len(children) == 1 and children[0].is_dir() else None
+            target = source_dir / (inner.name if inner else archive.stem)
+            if target.exists():
+                note(f"{target.name} already in staging — zip kept")
+                continue
+            os.rename(inner or pending, target)
+            archive.unlink()
+            note("unzipped")
+        except Exception:  # noqa: BLE001 — a bad zip never blocks the others or the filing
+            note("zip unreadable — left whole in staging")
+            log.keep_raw()
+            for line in traceback.format_exc().splitlines():
+                log.raw("file-music", line)
+        finally:
+            shutil.rmtree(pending, ignore_errors=True)
 
 
 def _has_audio(folder: Path) -> bool:
@@ -786,6 +822,8 @@ def file_music(args, run=None) -> None:
     try:
         for source in active_sources:
             log.phase(source)
+            if source == "bandcamp":
+                _unzip_albums(rip_dir / source, log)
             folders = [folder for folder in _album_folders(rip_dir / source) if _has_audio(folder)]
             for folder in folders:
                 try:
