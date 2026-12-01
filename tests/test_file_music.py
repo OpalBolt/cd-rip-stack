@@ -6,6 +6,7 @@ from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from mutagen.flac import error as FlacError
 
@@ -50,7 +51,7 @@ def _run(tmp_path, monkeypatch, capsys, args=None, run=None, gain_writes=None, a
     real priority order)."""
     monkeypatch.setenv("MUSIC_MOUNT", str(tmp_path))
     monkeypatch.setattr(fm, "_set_gain_tag", gain_writes or (lambda audio, key, value: True))
-    monkeypatch.setattr(fm, "_resolve_art", art or (lambda folder, rid, note: None))
+    monkeypatch.setattr(fm, "_resolve_art", art or (lambda folder, rid, group, note: None))
     code = 0
     with patch("skive.file_music.ensure_share"):
         try:
@@ -1035,7 +1036,7 @@ def test_file_music_without_run_argument_still_files_pretagged(tmp_path, monkeyp
     monkeypatch.setattr(fm, "reader", _reader({"01 - A.flac": tagged}))
     # Art is its own seam (slice 05) exercised there; this test pins the
     # no-run-argument defaults only, so keep the art pass silent.
-    monkeypatch.setattr(fm, "_resolve_art", lambda folder, rid, note: None)
+    monkeypatch.setattr(fm, "_resolve_art", lambda folder, rid, group, note: None)
     monkeypatch.setenv("MUSIC_MOUNT", str(tmp_path))
 
     with patch("skive.file_music.ensure_share"):
@@ -1235,7 +1236,7 @@ def test_folder_image_wins_over_embedded_and_caa(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(fm, "reader", no_easy_reader)
     caa_calls = []
 
-    def sentinel(release_id, timeout=15):
+    def sentinel(release_id, group_id=None, timeout=15):
         caa_calls.append(release_id)
         raise AssertionError("a folder that ships art must never reach Cover Art Archive")
 
@@ -1362,7 +1363,7 @@ def test_caa_front_fetched_by_the_tags_mbid(tmp_path, monkeypatch, capsys):
     )
     calls = []
 
-    def fake_caa(release_id, timeout=15):
+    def fake_caa(release_id, group_id=None, timeout=15):
         calls.append(release_id)
         return JPEG if release_id == MATRIX_MBID else PNG
 
@@ -1413,3 +1414,117 @@ def test_caa_offline_notes_no_art_but_still_files(tmp_path, monkeypatch, capsys)
         tmp_path / "library" / "Beatles, The" / "1969 Abbey Road" / "01 - Come Together.flac"
     ).exists()
     assert err[1] == "ok    filed Abbey Road [FLAC]"
+
+
+# --- slice 12: cyanrip's release_id tag and the release-group front ---
+
+
+def test_mb_release_id_reads_cyanrip_and_standard_tag_names():
+    assert fm._mb_release_id({"release_id": MATRIX_MBID}) == MATRIX_MBID
+    assert fm._mb_release_id({"musicbrainz_albumid": MATRIX_MBID}) == MATRIX_MBID
+    # The standard name wins when both tags carry an id.
+    assert (
+        fm._mb_release_id({"musicbrainz_albumid": MATRIX_MBID, "release_id": YESTERDAY_MBID})
+        == MATRIX_MBID
+    )
+    # Junk in the cyanrip tag never reaches MusicBrainz either.
+    assert fm._mb_release_id({"release_id": BANDCAMP_URL}) is None
+
+
+def test_cyanrip_release_id_tag_drives_the_fetch(tmp_path, monkeypatch, capsys):
+    """cyanrip writes the MB release id as `release_id` — that tag alone
+    must key the Cover Art Archive visit, with the group id riding along."""
+    _stage_album(tmp_path, "cd", "Alpha [FLAC]", ["01 - A.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader({"01 - A.flac": {**BEATLES, "album": ["Alpha"], "release_id": [MATRIX_MBID]}}),
+    )
+    monkeypatch.setattr(
+        fm,
+        "mb_release_types",
+        lambda *a, **k: {"primary": "Album", "secondary": set(), "group": "1af5182c-d3df-3f7b"},
+    )
+    calls = []
+
+    def fake_caa(release_id, group_id=None, timeout=15):
+        calls.append((release_id, group_id))
+        return JPEG
+
+    monkeypatch.setattr(fm, "_caa_front", fake_caa)
+
+    code, _err = _run(tmp_path, monkeypatch, capsys, art=fm._resolve_art)
+
+    assert code == 0
+    assert calls == [(MATRIX_MBID, "1af5182c-d3df-3f7b")]
+    alpha = tmp_path / "library" / "Beatles, The" / "1969 Alpha"
+    assert (alpha / "cover.jpg").read_bytes() == JPEG
+
+
+class _FakeResponse:
+    def __init__(self, body):
+        self.body = body
+
+    def read(self):
+        return self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_caa_front_falls_back_to_the_release_group_front(tmp_path, monkeypatch):
+    """A 404 on the release front falls through to the release group's
+    front — the pressing had no scan of its own."""
+    urls = []
+
+    def fake_urlopen(request, timeout=None):
+        urls.append(request.full_url)
+        if "/release-group/" not in request.full_url:
+            raise HTTPError(request.full_url, 404, "Not Found", None, None)
+        return _FakeResponse(JPEG)
+
+    monkeypatch.setattr(fm.urllib.request, "urlopen", fake_urlopen)
+
+    assert fm._caa_cover(tmp_path, "release-mbid", "group-mbid") is True
+    assert (tmp_path / "cover.jpg").read_bytes() == JPEG
+    assert urls == [
+        "https://coverartarchive.org/release/release-mbid/front",
+        "https://coverartarchive.org/release-group/group-mbid/front",
+    ]
+
+
+def test_caa_front_with_release_art_never_visits_the_group(tmp_path, monkeypatch):
+    urls = []
+
+    def fake_urlopen(request, timeout=None):
+        urls.append(request.full_url)
+        return _FakeResponse(JPEG)
+
+    monkeypatch.setattr(fm.urllib.request, "urlopen", fake_urlopen)
+
+    assert fm._caa_cover(tmp_path, "release-mbid", "group-mbid") is True
+    assert urls == ["https://coverartarchive.org/release/release-mbid/front"]
+
+
+def test_mb_release_types_carries_the_group_id_and_identifies_itself(monkeypatch):
+    doc = json.dumps(
+        {"release-group": {"id": "the-group", "primary-type": "Album", "secondary-types": []}}
+    )
+    seen = {}
+
+    def fake_urlopen(request, timeout=None):
+        seen["ua"] = request.get_header("User-agent")
+        return _FakeResponse(doc.encode())
+
+    monkeypatch.setattr(fm.urllib.request, "urlopen", fake_urlopen)
+
+    types = fm.mb_release_types("whatever")
+
+    assert types["group"] == "the-group"
+    assert types["primary"] == "Album"
+    assert types["secondary"] == set()
+    # MusicBrainz throttles anonymous clients; the request must identify skive.
+    assert seen["ua"] == fm._MB_UA

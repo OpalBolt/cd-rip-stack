@@ -68,6 +68,9 @@ AUDIO_EXTENSIONS = frozenset(
 )
 IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png"})
 
+# MusicBrainz throttles anonymous clients; identify skive with a contact.
+_MB_UA = "skive (https://github.com/OpalBolt/cd-rip-stack)"
+
 # Tests replace this callable; tiny non-audio files stand in for tracks.
 reader = mutagen_file
 
@@ -186,7 +189,15 @@ def _album_meta(audios: list[tuple[Path, object]]) -> dict[str, str | None] | No
     """Album-level fields from the first file that carries each one. None
     when no file is readable — the album has no tags to file by."""
     meta: dict[str, str | None] = {}
-    fields = ("albumartist", "artist", "album", "date", "compilation", "musicbrainz_albumid")
+    fields = (
+        "albumartist",
+        "artist",
+        "album",
+        "date",
+        "compilation",
+        "musicbrainz_albumid",
+        "release_id",
+    )
     for _path, audio in audios:
         for field in fields:
             if meta.get(field) is None:
@@ -198,20 +209,23 @@ def _album_meta(audios: list[tuple[Path, object]]) -> dict[str, str | None] | No
 
 def _mb_release_id(meta: dict[str, str | None]) -> str | None:
     """The tags' MusicBrainz release id, only when MBID-shaped — a Bandcamp
-    URL or other junk in musicbrainz_albumid must never reach MusicBrainz."""
-    value = meta.get("musicbrainz_albumid")
-    if value and _MBID_RE.fullmatch(value):
-        return value
+    URL or other junk in musicbrainz_albumid must never reach MusicBrainz.
+    cyanrip writes the id as `release_id`; beets and other taggers write
+    the standard `musicbrainz_albumid`."""
+    for field in ("musicbrainz_albumid", "release_id"):
+        value = meta.get(field)
+        if value and _MBID_RE.fullmatch(value):
+            return value
     return None
 
 
 def mb_release_types(release_id: str, timeout: int = 10) -> dict | None:
-    """The release's release-group types (primary + secondary) from one
-    ws/2 query, keyed by the exact ID the tags carry — never autotag
-    guessing. None on any failure: offline or unknown falls back to the
-    tag rules and the default path."""
+    """The release's release-group types (primary + secondary) and the
+    group's id, from one ws/2 query keyed by the exact ID the tags carry
+    — never autotag guessing. None on any failure: offline or unknown
+    falls back to the tag rules and the default path."""
     url = f"https://musicbrainz.org/ws/2/release/{release_id}?inc=release-groups&fmt=json"
-    request = urllib.request.Request(url, headers={"User-Agent": "skive"})
+    request = urllib.request.Request(url, headers={"User-Agent": _MB_UA})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             doc = json.load(response)
@@ -222,6 +236,7 @@ def mb_release_types(release_id: str, timeout: int = 10) -> dict | None:
     return {
         "primary": types.get("primary-type"),
         "secondary": set(types.get("secondary-types") or []),
+        "group": types.get("id"),
     }
 
 
@@ -565,23 +580,35 @@ def _embedded_cover(folder: Path) -> bool:
     return False
 
 
-def _caa_front(release_id: str, timeout: int = 15) -> bytes | None:
-    """The release's front image bytes from one Cover Art Archive fetch,
-    keyed by the exact MBID the tags carry. None on any failure — offline
-    or unknown falls to the no-art note, never fatal."""
-    url = f"https://coverartarchive.org/release/{release_id}/front"
-    request = urllib.request.Request(url, headers={"User-Agent": "skive"})
+def _fetch(url: str, timeout: int) -> bytes | None:
+    """One GET, identified as skive; None on any urllib/OS failure."""
+    request = urllib.request.Request(url, headers={"User-Agent": _MB_UA})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.read()
-    except Exception:  # noqa: BLE001 — urllib/OS failure resolves to None, never fatal
+    except Exception:  # noqa: BLE001 — a failed fetch resolves to None, never fatal
         return None
 
 
-def _caa_cover(folder: Path, release_id: str) -> bool:
+def _caa_front(release_id: str, group_id: str | None, timeout: int = 15) -> bytes | None:
+    """The front image bytes from one Cover Art Archive visit: the
+    release's own art first, then the release group's — a pressing with
+    no scan of its own still gets the group's front. None on any failure
+    — offline or unknown falls to the no-art note, never fatal."""
+    urls = [f"https://coverartarchive.org/release/{release_id}/front"]
+    if group_id:
+        urls.append(f"https://coverartarchive.org/release-group/{group_id}/front")
+    for url in urls:
+        body = _fetch(url, timeout)
+        if body:
+            return body
+    return None
+
+
+def _caa_cover(folder: Path, release_id: str, group_id: str | None) -> bool:
     """Fetch the release front once and write it as cover.jpg/cover.png;
     False on a failed fetch or bytes we cannot name."""
-    body = _caa_front(release_id)
+    body = _caa_front(release_id, group_id)
     if not body:
         return False
     ext = _image_ext(body)
@@ -591,11 +618,14 @@ def _caa_cover(folder: Path, release_id: str) -> bool:
     return True
 
 
-def _resolve_art(folder: Path, release_id: str | None, note: Callable[[str], None]) -> None:
+def _resolve_art(
+    folder: Path, release_id: str | None, group_id: str | None, note: Callable[[str], None]
+) -> None:
     """Resolve album art by priority: an image the folder ships, then art
-    embedded in the tags, then one Cover Art Archive fetch keyed by the
-    tags' release id. A step's failure falls through to the next; none
-    producing a cover is a loud note — the album still files."""
+    embedded in the tags, then one Cover Art Archive visit keyed by the
+    tags' release id, falling back to the release group's front. A step's
+    failure falls through to the next; none producing a cover is a loud
+    note — the album still files."""
 
     def produced(resolve) -> bool:
         try:
@@ -607,7 +637,7 @@ def _resolve_art(folder: Path, release_id: str | None, note: Callable[[str], Non
         return
     if produced(lambda: _embedded_cover(folder)):
         return
-    if release_id and produced(lambda: _caa_cover(folder, release_id)):
+    if release_id and produced(lambda: _caa_cover(folder, release_id, group_id)):
         return
     note("no art")
 
@@ -643,7 +673,7 @@ def _release_id(old: dict | None, audios: list[tuple[Path, object]], source: str
     if old and old.get("release"):
         return old["release"]
     for _path, audio in audios:
-        mbid = _first(audio, "musicbrainz_albumid")
+        mbid = _first(audio, "musicbrainz_albumid") or _first(audio, "release_id")
         if mbid:
             return mbid
     if source == "bandcamp":
@@ -781,7 +811,7 @@ def _file_album(
             f"{destination} already exists — never merged, still in staging",
         )
     _replaygain_fill(folder, note, log, run)
-    _resolve_art(folder, release_id, note)
+    _resolve_art(folder, release_id, (release_types or {}).get("group"), note)
     _rename_tracks(audios, with_artist, meta)
     _carry(folder, source, log)
     destination.parent.mkdir(parents=True, exist_ok=True)

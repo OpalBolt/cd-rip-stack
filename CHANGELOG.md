@@ -7,6 +7,12 @@ dated heading.
 
 ## Unreleased
 
+- fix: `skive file-music` fetches Cover Art Archive art for CD rips —
+  cyanrip writes the MusicBrainz release id as `release_id`, a tag the
+  art lookup never read, so the fetch was silently skipped for every
+  CD rip; the fetch now also falls back to the release group's front
+  when the pressing itself has no scan
+
 - fix: `skive file-music` widens a staged album folder's permissions
   before the move — cyanrip stages dirs 0700 and the atomic rename
   carried that into the library, where Navidrome (not the ripping
