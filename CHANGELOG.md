@@ -7,6 +7,12 @@ dated heading.
 
 ## Unreleased
 
+- feat: `scripts/backfill_art.py` — one-off sweep that backfills cover
+  art for library albums filed without any, through the filing step's
+  own priority (embedded picture, Cover Art Archive release front,
+  release-group front); dry-run by default, `--apply` writes, and the
+  unfixable are reported for a hand scan
+
 - fix: `skive file-music` fetches Cover Art Archive art for CD rips —
   cyanrip writes the MusicBrainz release id as `release_id`, a tag the
   art lookup never read, so the fetch was silently skipped for every
