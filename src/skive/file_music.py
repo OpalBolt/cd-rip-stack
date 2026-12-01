@@ -785,6 +785,9 @@ def _file_album(
     _rename_tracks(audios, with_artist, meta)
     _carry(folder, source, log)
     destination.parent.mkdir(parents=True, exist_ok=True)
+    # cyanrip stages album dirs 0700 and the rename carries the mode into
+    # the library, where Navidrome — not the ripping user — has to read them.
+    folder.chmod(0o755)
     # One rename for the whole folder: the move is atomic, sidecars and
     # validation.json ride along, and cyanrip's folder shape is preserved
     # as it was staged (no flattening rule invented here).

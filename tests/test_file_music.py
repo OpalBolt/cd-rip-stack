@@ -200,6 +200,35 @@ def test_folder_without_audio_is_neither_filed_nor_left(tmp_path, monkeypatch, c
     assert not any("Empty Album" in line for line in err)
 
 
+def test_staged_dir_mode_is_widened_not_carried(tmp_path, monkeypatch, capsys):
+    """cyanrip stages album dirs 0700; the rename must not carry that mode
+    into the library, where Navidrome reads the share as another user."""
+    album = _stage_album(tmp_path, "cd", "Album [FLAC]", ["01 - Song.flac"])
+    album.chmod(0o700)
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - Song.flac": {
+                    "artist": ["Artist"],
+                    "album": ["Album"],
+                    "date": ["2001"],
+                    "tracknumber": ["1"],
+                    "title": ["Song"],
+                }
+            }
+        ),
+    )
+
+    code, _err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Artist" / "2001 Album"
+    assert (filed / "01 - Song.flac").exists()
+    assert (filed.stat().st_mode & 0o777) == 0o755
+
+
 def test_staged_folder_shape_is_preserved_not_flattened(tmp_path, monkeypatch, capsys):
     """Whatever shape cyanrip produced moves as-is: no flattening rule, and
     colliding track numbers never clobber (the second file keeps its name)."""

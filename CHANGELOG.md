@@ -7,6 +7,11 @@ dated heading.
 
 ## Unreleased
 
+- fix: `skive file-music` widens a staged album folder's permissions
+  before the move — cyanrip stages dirs 0700 and the atomic rename
+  carried that into the library, where Navidrome (not the ripping
+  user) could not read the album; filed folders are now 0755
+
 - fix: `skive file-music` no longer crashes on a truncated track —
   mutagen raises where it returns None for unreadable files, so the
   reader now treats a raising file as a loud left: the album stays
