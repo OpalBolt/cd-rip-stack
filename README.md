@@ -5,9 +5,9 @@ Rip CDs, DVDs, and Blu-rays to MKV and FLAC.
 A hand-driven pipeline that runs on any machine with a disc drive or a
 GPU: every machine runs the skive box, one container with every tool
 baked in, over two NFS shares. Discs land as lossless MKV and FLAC
-staging (music files into a beets-managed library); `skive transcode`
-drains video staging into a Jellyfin-ready H.265 library with SRT
-sidecars. Eight commands below; each docs page is one job.
+staging (music albums filed into the library by their own tags);
+`skive transcode` drains video staging into a Jellyfin-ready H.265 library
+with SRT sidecars. Eight commands below; each docs page is one job.
 
 ## Quickstart
 
@@ -27,16 +27,16 @@ and logs: [setup](docs/setup.md). The box and `skive transcode` —
 
 ## Commands
 
-| Command           | One-liner (`--help`)                                        | Docs                           |
-| ----------------- | ----------------------------------------------------------- | ------------------------------ |
-| `skive rip movie` | rip movie                                                   | [video](docs/video.md)         |
-| `skive rip tv`    | rip TV show                                                 | [video](docs/video.md)         |
-| `skive rip music` | rip CD                                                      | [music](docs/music.md)         |
-| `skive tag`       | tag and file music                                          | [music](docs/music.md)         |
-| `skive sync-sd`   | sync music library to SD card                               | [music](docs/music.md)         |
-| `skive transcode` | transcode staged lossless MKVs into the Jellyfin library    | [transcode](docs/transcode.md) |
-| `skive validate`  | report library findings (read-only, never changes anything) | [tools](docs/tools.md)         |
-| `skive search`    | search selected on-disk roots for an already-ripped title   | [tools](docs/tools.md)         |
+| Command            | One-liner (`--help`)                                        | Docs                           |
+| ------------------ | ----------------------------------------------------------- | ------------------------------ |
+| `skive rip movie`  | rip movie                                                   | [video](docs/video.md)         |
+| `skive rip tv`     | rip TV show                                                 | [video](docs/video.md)         |
+| `skive rip music`  | rip CD                                                      | [music](docs/music.md)         |
+| `skive file-music` | file music into the library                                 | [music](docs/music.md)         |
+| `skive sync-sd`    | sync music library to SD card                               | [music](docs/music.md)         |
+| `skive transcode`  | transcode staged lossless MKVs into the Jellyfin library    | [transcode](docs/transcode.md) |
+| `skive validate`   | report library findings (read-only, never changes anything) | [tools](docs/tools.md)         |
+| `skive search`     | search selected on-disk roots for an already-ripped title   | [tools](docs/tools.md)         |
 
 ## The console
 
@@ -87,8 +87,8 @@ One page per job:
   episode ranges, play-all-only discs.
 - [transcode](docs/transcode.md) — the skive box and `skive transcode`:
   subtitle pass, crop gate, quarantine, retry.
-- [music](docs/music.md) — `rip music`, `tag`, `sync-sd`: CD to library to
-  SD card.
+- [music](docs/music.md) — `rip music`, `file-music`, `sync-sd`: CD to
+  library to SD card.
 - [tools](docs/tools.md) — `validate` and `search`: library findings, finding
   already-ripped titles.
 

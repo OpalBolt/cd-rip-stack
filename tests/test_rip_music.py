@@ -884,7 +884,6 @@ def test_repo_sweep_no_local_paths():
     for root_dir in [
         repo_root / "src" / "skive",
         repo_root / "src" / "config",
-        repo_root / "src" / "beetsplug",
         repo_root / "windows",
     ]:
         if not root_dir.exists():

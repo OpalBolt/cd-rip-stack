@@ -23,7 +23,7 @@ from mutagen import File as mutagen_file
 _repo = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_repo))
 
-from skive.tag import AUDIO_EXTENSIONS
+from skive.file_music import AUDIO_EXTENSIONS
 from skive.validation import VALIDATION_FILENAME, album_document, write_validation
 
 _URL_RE = re.compile(r"https?://[^\s<>\"']+")
