@@ -1,7 +1,8 @@
 """File staged music into the library by the tags its sources wrote.
 
 Rips and downloads arrive
-fully tagged, so filing trusts the tags (mutagen), builds the library
+fully tagged — a raw Bandcamp zip is unpacked in staging first — so filing
+trusts the tags (mutagen), builds the library
 path from them, and moves each staged album in with one folder rename —
 art resolved in place first: a folder image, else embedded tags, else one
 Cover Art Archive fetch, saved as cover.jpg beside the tracks.
@@ -24,12 +25,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import traceback
 import urllib.request
+import zipfile
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -64,6 +67,9 @@ AUDIO_EXTENSIONS = frozenset(
     }
 )
 IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png"})
+
+# MusicBrainz throttles anonymous clients; identify skive with a contact.
+_MB_UA = "skive (https://github.com/OpalBolt/cd-rip-stack)"
 
 # Tests replace this callable; tiny non-audio files stand in for tracks.
 reader = mutagen_file
@@ -129,6 +135,39 @@ def _album_folders(source_dir: Path) -> list[Path]:
     )
 
 
+def _unzip_albums(source_dir: Path, log: RipLog) -> None:
+    """Unpack the raw Bandcamp zips an owner drops into staging, each
+    into the album folder filing then moves. Bandcamp ships both shapes
+    — flat, and one root folder — so a lone root folder is hoisted. The
+    zip is deleted only once its folder stands; a broken zip stays
+    whole, and a half-unpacked folder never survives the step, so
+    filing can never move a partial album."""
+    for archive in sorted(p for p in source_dir.iterdir() if p.suffix.lower() == ".zip"):
+        note = _note(log, "bandcamp", archive.name)
+        pending = source_dir / f".unzip-{archive.stem}"
+        # An interrupted earlier run left this half-unpacked — start clean.
+        shutil.rmtree(pending, ignore_errors=True)
+        try:
+            with zipfile.ZipFile(archive) as zf:
+                zf.extractall(pending)
+            children = list(pending.iterdir())
+            inner = children[0] if len(children) == 1 and children[0].is_dir() else None
+            target = source_dir / (inner.name if inner else archive.stem)
+            if target.exists():
+                note(f"{target.name} already in staging — zip kept")
+                continue
+            os.rename(inner or pending, target)
+            archive.unlink()
+            note("unzipped")
+        except Exception:  # noqa: BLE001 — a bad zip never blocks the others or the filing
+            note("zip unreadable — left whole in staging")
+            log.keep_raw()
+            for line in traceback.format_exc().splitlines():
+                log.raw("file-music", line)
+        finally:
+            shutil.rmtree(pending, ignore_errors=True)
+
+
 def _has_audio(folder: Path) -> bool:
     """Whether *folder* contains a supported audio file anywhere below it."""
     if not folder.is_dir():
@@ -150,7 +189,15 @@ def _album_meta(audios: list[tuple[Path, object]]) -> dict[str, str | None] | No
     """Album-level fields from the first file that carries each one. None
     when no file is readable — the album has no tags to file by."""
     meta: dict[str, str | None] = {}
-    fields = ("albumartist", "artist", "album", "date", "compilation", "musicbrainz_albumid")
+    fields = (
+        "albumartist",
+        "artist",
+        "album",
+        "date",
+        "compilation",
+        "musicbrainz_albumid",
+        "release_id",
+    )
     for _path, audio in audios:
         for field in fields:
             if meta.get(field) is None:
@@ -162,20 +209,23 @@ def _album_meta(audios: list[tuple[Path, object]]) -> dict[str, str | None] | No
 
 def _mb_release_id(meta: dict[str, str | None]) -> str | None:
     """The tags' MusicBrainz release id, only when MBID-shaped — a Bandcamp
-    URL or other junk in musicbrainz_albumid must never reach MusicBrainz."""
-    value = meta.get("musicbrainz_albumid")
-    if value and _MBID_RE.fullmatch(value):
-        return value
+    URL or other junk in musicbrainz_albumid must never reach MusicBrainz.
+    cyanrip writes the id as `release_id`; beets and other taggers write
+    the standard `musicbrainz_albumid`."""
+    for field in ("musicbrainz_albumid", "release_id"):
+        value = meta.get(field)
+        if value and _MBID_RE.fullmatch(value):
+            return value
     return None
 
 
 def mb_release_types(release_id: str, timeout: int = 10) -> dict | None:
-    """The release's release-group types (primary + secondary) from one
-    ws/2 query, keyed by the exact ID the tags carry — never autotag
-    guessing. None on any failure: offline or unknown falls back to the
-    tag rules and the default path."""
+    """The release's release-group types (primary + secondary) and the
+    group's id, from one ws/2 query keyed by the exact ID the tags carry
+    — never autotag guessing. None on any failure: offline or unknown
+    falls back to the tag rules and the default path."""
     url = f"https://musicbrainz.org/ws/2/release/{release_id}?inc=release-groups&fmt=json"
-    request = urllib.request.Request(url, headers={"User-Agent": "skive"})
+    request = urllib.request.Request(url, headers={"User-Agent": _MB_UA})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             doc = json.load(response)
@@ -186,6 +236,7 @@ def mb_release_types(release_id: str, timeout: int = 10) -> dict | None:
     return {
         "primary": types.get("primary-type"),
         "secondary": set(types.get("secondary-types") or []),
+        "group": types.get("id"),
     }
 
 
@@ -529,23 +580,35 @@ def _embedded_cover(folder: Path) -> bool:
     return False
 
 
-def _caa_front(release_id: str, timeout: int = 15) -> bytes | None:
-    """The release's front image bytes from one Cover Art Archive fetch,
-    keyed by the exact MBID the tags carry. None on any failure — offline
-    or unknown falls to the no-art note, never fatal."""
-    url = f"https://coverartarchive.org/release/{release_id}/front"
-    request = urllib.request.Request(url, headers={"User-Agent": "skive"})
+def _fetch(url: str, timeout: int) -> bytes | None:
+    """One GET, identified as skive; None on any urllib/OS failure."""
+    request = urllib.request.Request(url, headers={"User-Agent": _MB_UA})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.read()
-    except Exception:  # noqa: BLE001 — urllib/OS failure resolves to None, never fatal
+    except Exception:  # noqa: BLE001 — a failed fetch resolves to None, never fatal
         return None
 
 
-def _caa_cover(folder: Path, release_id: str) -> bool:
+def _caa_front(release_id: str, group_id: str | None, timeout: int = 15) -> bytes | None:
+    """The front image bytes from one Cover Art Archive visit: the
+    release's own art first, then the release group's — a pressing with
+    no scan of its own still gets the group's front. None on any failure
+    — offline or unknown falls to the no-art note, never fatal."""
+    urls = [f"https://coverartarchive.org/release/{release_id}/front"]
+    if group_id:
+        urls.append(f"https://coverartarchive.org/release-group/{group_id}/front")
+    for url in urls:
+        body = _fetch(url, timeout)
+        if body:
+            return body
+    return None
+
+
+def _caa_cover(folder: Path, release_id: str, group_id: str | None) -> bool:
     """Fetch the release front once and write it as cover.jpg/cover.png;
     False on a failed fetch or bytes we cannot name."""
-    body = _caa_front(release_id)
+    body = _caa_front(release_id, group_id)
     if not body:
         return False
     ext = _image_ext(body)
@@ -555,11 +618,14 @@ def _caa_cover(folder: Path, release_id: str) -> bool:
     return True
 
 
-def _resolve_art(folder: Path, release_id: str | None, note: Callable[[str], None]) -> None:
+def _resolve_art(
+    folder: Path, release_id: str | None, group_id: str | None, note: Callable[[str], None]
+) -> None:
     """Resolve album art by priority: an image the folder ships, then art
-    embedded in the tags, then one Cover Art Archive fetch keyed by the
-    tags' release id. A step's failure falls through to the next; none
-    producing a cover is a loud note — the album still files."""
+    embedded in the tags, then one Cover Art Archive visit keyed by the
+    tags' release id, falling back to the release group's front. A step's
+    failure falls through to the next; none producing a cover is a loud
+    note — the album still files."""
 
     def produced(resolve) -> bool:
         try:
@@ -571,7 +637,7 @@ def _resolve_art(folder: Path, release_id: str | None, note: Callable[[str], Non
         return
     if produced(lambda: _embedded_cover(folder)):
         return
-    if release_id and produced(lambda: _caa_cover(folder, release_id)):
+    if release_id and produced(lambda: _caa_cover(folder, release_id, group_id)):
         return
     note("no art")
 
@@ -607,7 +673,7 @@ def _release_id(old: dict | None, audios: list[tuple[Path, object]], source: str
     if old and old.get("release"):
         return old["release"]
     for _path, audio in audios:
-        mbid = _first(audio, "musicbrainz_albumid")
+        mbid = _first(audio, "musicbrainz_albumid") or _first(audio, "release_id")
         if mbid:
             return mbid
     if source == "bandcamp":
@@ -710,11 +776,14 @@ def _file_album(
 ) -> tuple[str, str | None]:
     """File one staged album folder. Returns ("filed", None) or
     ("left", reason) — the album is never merged or half-moved."""
-    audios = [
-        (path, audio)
-        for path, audio in ((path, reader(path, easy=True)) for path in _audio_files(folder))
-        if audio is not None
-    ]
+    audios: list[tuple[Path, object]] = []
+    for path in _audio_files(folder):
+        try:
+            audio = reader(path, easy=True)
+        except Exception:  # noqa: BLE001 — mutagen raises on a corrupt file; the album stays whole
+            return "left", f"unreadable {path.name} — still in staging"
+        if audio is not None:
+            audios.append((path, audio))
     meta = _album_meta(audios)
     if meta is None or not (meta.get("albumartist") or meta.get("artist")):
         return "left", "no readable tags — still in staging"
@@ -742,10 +811,13 @@ def _file_album(
             f"{destination} already exists — never merged, still in staging",
         )
     _replaygain_fill(folder, note, log, run)
-    _resolve_art(folder, release_id, note)
+    _resolve_art(folder, release_id, (release_types or {}).get("group"), note)
     _rename_tracks(audios, with_artist, meta)
     _carry(folder, source, log)
     destination.parent.mkdir(parents=True, exist_ok=True)
+    # cyanrip stages album dirs 0700 and the rename carries the mode into
+    # the library, where Navidrome — not the ripping user — has to read them.
+    folder.chmod(0o755)
     # One rename for the whole folder: the move is atomic, sidecars and
     # validation.json ride along, and cyanrip's folder shape is preserved
     # as it was staged (no flattening rule invented here).
@@ -786,6 +858,8 @@ def file_music(args, run=None) -> None:
     try:
         for source in active_sources:
             log.phase(source)
+            if source == "bandcamp":
+                _unzip_albums(rip_dir / source, log)
             folders = [folder for folder in _album_folders(rip_dir / source) if _has_audio(folder)]
             for folder in folders:
                 try:

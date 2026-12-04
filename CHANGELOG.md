@@ -7,6 +7,31 @@ dated heading.
 
 ## Unreleased
 
+- feat: `scripts/backfill_art.py` — one-off sweep that backfills cover
+  art for library albums filed without any, through the filing step's
+  own priority (embedded picture, Cover Art Archive release front,
+  release-group front); dry-run by default, `--apply` writes, and the
+  unfixable are reported for a hand scan
+
+- fix: `skive file-music` fetches Cover Art Archive art for CD rips —
+  cyanrip writes the MusicBrainz release id as `release_id`, a tag the
+  art lookup never read, so the fetch was silently skipped for every
+  CD rip; the fetch now also falls back to the release group's front
+  when the pressing itself has no scan
+
+- fix: `skive file-music` widens a staged album folder's permissions
+  before the move — cyanrip stages dirs 0700 and the atomic rename
+  carried that into the library, where Navidrome (not the ripping
+  user) could not read the album; filed folders are now 0755
+
+- fix: `skive file-music` no longer crashes on a truncated track —
+  mutagen raises where it returns None for unreadable files, so the
+  reader now treats a raising file as a loud left: the album stays
+  whole in staging with the file named, the run carries on
+- feat: `skive file-music` unpacks the raw Bandcamp zips an owner drops
+  into `rip/bandcamp/` — each album lands beside its zip, the zip deleted
+  only once the folder stands, a broken zip kept whole with a loud note —
+  so a Bandcamp purchase reaches the library by dropping the zip in
 - feat: `skive tag` is replaced by a native `skive file-music` that files
   staged music by the tags its sources already wrote — mutagen reads,
   nothing is re-guessed or rewritten, ReplayGain and art fill in only where

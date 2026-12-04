@@ -1,10 +1,14 @@
 """Tests for file_music.py — no NAS, fake readers, tiny non-audio files."""
 
 import json
+import zipfile
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.error import HTTPError
+
+from mutagen.flac import error as FlacError
 
 import skive.file_music as fm
 from skive.file_music import file_music as file_music_cmd
@@ -47,7 +51,7 @@ def _run(tmp_path, monkeypatch, capsys, args=None, run=None, gain_writes=None, a
     real priority order)."""
     monkeypatch.setenv("MUSIC_MOUNT", str(tmp_path))
     monkeypatch.setattr(fm, "_set_gain_tag", gain_writes or (lambda audio, key, value: True))
-    monkeypatch.setattr(fm, "_resolve_art", art or (lambda folder, rid, note: None))
+    monkeypatch.setattr(fm, "_resolve_art", art or (lambda folder, rid, group, note: None))
     code = 0
     with patch("skive.file_music.ensure_share"):
         try:
@@ -197,6 +201,35 @@ def test_folder_without_audio_is_neither_filed_nor_left(tmp_path, monkeypatch, c
     assert not any("Empty Album" in line for line in err)
 
 
+def test_staged_dir_mode_is_widened_not_carried(tmp_path, monkeypatch, capsys):
+    """cyanrip stages album dirs 0700; the rename must not carry that mode
+    into the library, where Navidrome reads the share as another user."""
+    album = _stage_album(tmp_path, "cd", "Album [FLAC]", ["01 - Song.flac"])
+    album.chmod(0o700)
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - Song.flac": {
+                    "artist": ["Artist"],
+                    "album": ["Album"],
+                    "date": ["2001"],
+                    "tracknumber": ["1"],
+                    "title": ["Song"],
+                }
+            }
+        ),
+    )
+
+    code, _err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Artist" / "2001 Album"
+    assert (filed / "01 - Song.flac").exists()
+    assert (filed.stat().st_mode & 0o777) == 0o755
+
+
 def test_staged_folder_shape_is_preserved_not_flattened(tmp_path, monkeypatch, capsys):
     """Whatever shape cyanrip produced moves as-is: no flattening rule, and
     colliding track numbers never clobber (the second file keeps its name)."""
@@ -334,6 +367,122 @@ def test_carry_stamps_facts_and_rebuilds_tracks(tmp_path, monkeypatch, capsys):
     assert (filed / "cyanrip.log").exists()
     assert (filed / "disc.cue").exists()
     assert err[0] == "ok    filed Abbey Road [FLAC]"
+
+
+def test_corrupt_track_leaves_album_whole_and_run_alive(tmp_path, monkeypatch, capsys):
+    """mutagen raises (rather than returning None) on a truncated FLAC —
+    the run must survive, the album stays whole in staging, loudly."""
+    _stage_album(tmp_path, "cd", "Broken Album [FLAC]", ["01 - Good.flac", "05 - Broken.flac"])
+    _stage_album(tmp_path, "cd", "Fine Album [FLAC]", ["01 - Fine.flac"])
+
+    def raising_reader(path, easy=True):
+        if Path(path).name == "05 - Broken.flac":
+            raise FlacError("file said 4 bytes, read 0 bytes")
+        return {"01 - Good.flac": BEATLES, "01 - Fine.flac": BEATLES}[Path(path).name]
+
+    monkeypatch.setattr(fm, "reader", raising_reader)
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    broken = tmp_path / "rip" / "cd" / "Broken Album [FLAC]"
+    assert (broken / "01 - Good.flac").exists()
+    assert (broken / "05 - Broken.flac").exists()
+    assert any("unreadable 05 - Broken.flac" in line for line in err)
+    # the run kept going: the album beside it still filed
+    assert (
+        tmp_path / "library" / "Beatles, The" / "1969 Abbey Road" / "01 - Come Together.flac"
+    ).exists()
+
+
+def test_bandcamp_zip_is_unpacked_and_filed(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "rip" / "bandcamp"
+    source.mkdir(parents=True)
+    with zipfile.ZipFile(source / "Artist - Album.zip", "w") as zf:
+        zf.writestr("Artist - Album - 01 Song.flac", b"not really audio")
+        zf.writestr("cover.jpg", b"not really art")
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "Artist - Album - 01 Song.flac": {
+                    "artist": ["Artist"],
+                    "album": ["Album"],
+                    "date": ["2020"],
+                    "tracknumber": ["1"],
+                    "title": ["Song"],
+                }
+            }
+        ),
+    )
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    filed = tmp_path / "library" / "Artist" / "2020 Album"
+    assert (filed / "01 - Song.flac").exists()
+    assert (filed / "cover.jpg").exists()
+    assert not (source / "Artist - Album.zip").exists()
+    assert not list(source.iterdir())
+    assert any("unzipped" in line for line in err)
+
+
+def test_bandcamp_zip_with_one_root_folder_files_flat(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "rip" / "bandcamp"
+    source.mkdir(parents=True)
+    with zipfile.ZipFile(source / "Artist - Album.zip", "w") as zf:
+        zf.writestr("Artist - Album/01 Song.flac", b"not really audio")
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 Song.flac": {
+                    "artist": ["Artist"],
+                    "album": ["Album"],
+                    "date": ["2020"],
+                    "tracknumber": ["1"],
+                    "title": ["Song"],
+                }
+            }
+        ),
+    )
+
+    code, _err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    assert (tmp_path / "library" / "Artist" / "2020 Album" / "01 - Song.flac").exists()
+    assert not (source / "Artist - Album.zip").exists()
+    assert not list(source.iterdir())
+
+
+def test_unreadable_bandcamp_zip_is_left_whole(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "rip" / "bandcamp"
+    source.mkdir(parents=True)
+    (source / "Broken.zip").write_bytes(b"not a zip")
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    assert (source / "Broken.zip").exists()
+    assert [entry.name for entry in source.iterdir()] == ["Broken.zip"]
+    assert any("unreadable" in line for line in err)
+
+
+def test_zip_whose_album_folder_exists_keeps_the_zip(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "rip" / "bandcamp"
+    source.mkdir(parents=True)
+    _stage_album(tmp_path, "bandcamp", "Artist - Album", ["01 Song.flac"])
+    with zipfile.ZipFile(source / "Artist - Album.zip", "w") as zf:
+        zf.writestr("Artist - Album - 01 Song.flac", b"not really audio")
+    monkeypatch.setattr(fm, "reader", _reader({}))
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    assert (source / "Artist - Album.zip").exists()
+    assert any("already in staging" in line for line in err)
 
 
 def test_bandcamp_album_without_record_mints_one(tmp_path, monkeypatch, capsys):
@@ -887,7 +1036,7 @@ def test_file_music_without_run_argument_still_files_pretagged(tmp_path, monkeyp
     monkeypatch.setattr(fm, "reader", _reader({"01 - A.flac": tagged}))
     # Art is its own seam (slice 05) exercised there; this test pins the
     # no-run-argument defaults only, so keep the art pass silent.
-    monkeypatch.setattr(fm, "_resolve_art", lambda folder, rid, note: None)
+    monkeypatch.setattr(fm, "_resolve_art", lambda folder, rid, group, note: None)
     monkeypatch.setenv("MUSIC_MOUNT", str(tmp_path))
 
     with patch("skive.file_music.ensure_share"):
@@ -1087,7 +1236,7 @@ def test_folder_image_wins_over_embedded_and_caa(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(fm, "reader", no_easy_reader)
     caa_calls = []
 
-    def sentinel(release_id, timeout=15):
+    def sentinel(release_id, group_id=None, timeout=15):
         caa_calls.append(release_id)
         raise AssertionError("a folder that ships art must never reach Cover Art Archive")
 
@@ -1214,7 +1363,7 @@ def test_caa_front_fetched_by_the_tags_mbid(tmp_path, monkeypatch, capsys):
     )
     calls = []
 
-    def fake_caa(release_id, timeout=15):
+    def fake_caa(release_id, group_id=None, timeout=15):
         calls.append(release_id)
         return JPEG if release_id == MATRIX_MBID else PNG
 
@@ -1265,3 +1414,117 @@ def test_caa_offline_notes_no_art_but_still_files(tmp_path, monkeypatch, capsys)
         tmp_path / "library" / "Beatles, The" / "1969 Abbey Road" / "01 - Come Together.flac"
     ).exists()
     assert err[1] == "ok    filed Abbey Road [FLAC]"
+
+
+# --- slice 12: cyanrip's release_id tag and the release-group front ---
+
+
+def test_mb_release_id_reads_cyanrip_and_standard_tag_names():
+    assert fm._mb_release_id({"release_id": MATRIX_MBID}) == MATRIX_MBID
+    assert fm._mb_release_id({"musicbrainz_albumid": MATRIX_MBID}) == MATRIX_MBID
+    # The standard name wins when both tags carry an id.
+    assert (
+        fm._mb_release_id({"musicbrainz_albumid": MATRIX_MBID, "release_id": YESTERDAY_MBID})
+        == MATRIX_MBID
+    )
+    # Junk in the cyanrip tag never reaches MusicBrainz either.
+    assert fm._mb_release_id({"release_id": BANDCAMP_URL}) is None
+
+
+def test_cyanrip_release_id_tag_drives_the_fetch(tmp_path, monkeypatch, capsys):
+    """cyanrip writes the MB release id as `release_id` — that tag alone
+    must key the Cover Art Archive visit, with the group id riding along."""
+    _stage_album(tmp_path, "cd", "Alpha [FLAC]", ["01 - A.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader({"01 - A.flac": {**BEATLES, "album": ["Alpha"], "release_id": [MATRIX_MBID]}}),
+    )
+    monkeypatch.setattr(
+        fm,
+        "mb_release_types",
+        lambda *a, **k: {"primary": "Album", "secondary": set(), "group": "1af5182c-d3df-3f7b"},
+    )
+    calls = []
+
+    def fake_caa(release_id, group_id=None, timeout=15):
+        calls.append((release_id, group_id))
+        return JPEG
+
+    monkeypatch.setattr(fm, "_caa_front", fake_caa)
+
+    code, _err = _run(tmp_path, monkeypatch, capsys, art=fm._resolve_art)
+
+    assert code == 0
+    assert calls == [(MATRIX_MBID, "1af5182c-d3df-3f7b")]
+    alpha = tmp_path / "library" / "Beatles, The" / "1969 Alpha"
+    assert (alpha / "cover.jpg").read_bytes() == JPEG
+
+
+class _FakeResponse:
+    def __init__(self, body):
+        self.body = body
+
+    def read(self):
+        return self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_caa_front_falls_back_to_the_release_group_front(tmp_path, monkeypatch):
+    """A 404 on the release front falls through to the release group's
+    front — the pressing had no scan of its own."""
+    urls = []
+
+    def fake_urlopen(request, timeout=None):
+        urls.append(request.full_url)
+        if "/release-group/" not in request.full_url:
+            raise HTTPError(request.full_url, 404, "Not Found", None, None)
+        return _FakeResponse(JPEG)
+
+    monkeypatch.setattr(fm.urllib.request, "urlopen", fake_urlopen)
+
+    assert fm._caa_cover(tmp_path, "release-mbid", "group-mbid") is True
+    assert (tmp_path / "cover.jpg").read_bytes() == JPEG
+    assert urls == [
+        "https://coverartarchive.org/release/release-mbid/front",
+        "https://coverartarchive.org/release-group/group-mbid/front",
+    ]
+
+
+def test_caa_front_with_release_art_never_visits_the_group(tmp_path, monkeypatch):
+    urls = []
+
+    def fake_urlopen(request, timeout=None):
+        urls.append(request.full_url)
+        return _FakeResponse(JPEG)
+
+    monkeypatch.setattr(fm.urllib.request, "urlopen", fake_urlopen)
+
+    assert fm._caa_cover(tmp_path, "release-mbid", "group-mbid") is True
+    assert urls == ["https://coverartarchive.org/release/release-mbid/front"]
+
+
+def test_mb_release_types_carries_the_group_id_and_identifies_itself(monkeypatch):
+    doc = json.dumps(
+        {"release-group": {"id": "the-group", "primary-type": "Album", "secondary-types": []}}
+    )
+    seen = {}
+
+    def fake_urlopen(request, timeout=None):
+        seen["ua"] = request.get_header("User-agent")
+        return _FakeResponse(doc.encode())
+
+    monkeypatch.setattr(fm.urllib.request, "urlopen", fake_urlopen)
+
+    types = fm.mb_release_types("whatever")
+
+    assert types["group"] == "the-group"
+    assert types["primary"] == "Album"
+    assert types["secondary"] == set()
+    # MusicBrainz throttles anonymous clients; the request must identify skive.
+    assert seen["ua"] == fm._MB_UA
