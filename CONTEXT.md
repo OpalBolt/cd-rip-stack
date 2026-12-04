@@ -301,7 +301,7 @@ What Ctrl+C means everywhere: the child tool is signalled (up to 5 s, then kille
 _Avoid_: cancel, abort
 
 **Alignment crop**:
-The crop the hardware encode rungs apply before upload so the frame already matches the encoder's alignment: height to 16 on both rungs, width to 64 on the HEVC rung (ADR 0026). Distinct from the bar crop, which removes black bars and runs first.
+The crop the hardware encode rungs apply before upload so the frame already matches the encoder's alignment: height to 16 on both rungs, width to 64 on the HEVC rung (ADR 0027). Distinct from the bar crop, which removes black bars and runs first.
 _Avoid_: padding crop, green-line fix
 
 ### The box

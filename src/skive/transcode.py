@@ -659,7 +659,7 @@ def _enc_fail_prefix(encoder: str) -> str:
 
 def _align_crop(codec: str) -> str:
     """The hardware pads to its alignment and some players show the padding
-    (stretched right edge, green bottom rows) -- ADR 0026: crop to it."""
+    (stretched right edge, green bottom rows) -- ADR 0027: crop to it."""
     width = "floor(iw/64)*64" if codec == "hevc_vaapi" else "iw"
     return f"crop={width}:floor(ih/16)*16"
 
@@ -682,7 +682,7 @@ def _encode_vaapi(
     deinterlaces only frames marked
     interlaced (progressive passes untouched -- the DVD detelecine/decomb
     equivalent). Both rungs crop the height to 16 and the HEVC rung also the
-    width to 64 (_align_crop, ADR 0026).
+    width to 64 (_align_crop, ADR 0027).
     Process/log discipline mirrors _encode: every line raw-logged as "ffmpeg",
     frame= progress throttled to one a minute, hidden lines replayed on
     failure, rc==0 alone is not success (the output must exist)."""

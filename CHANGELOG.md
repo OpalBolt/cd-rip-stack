@@ -9,7 +9,7 @@ dated heading.
 
 - fix: the VAAPI rungs crop the height to 16 as well (`floor(ih/16)*16`), so
   VCN's padding no longer shows as 8 green rows at the bottom of encodes
-  (ADR 0026). `scripts/fix_green_line.py` scan-finds the green files in the
+  (ADR 0027). `scripts/fix_green_line.py` scan-finds the green files in the
   library and re-encodes them (dry-run default, `--apply`; `--all` for a
   full re-transcode from lossless).
 - feat: `-e auto` resolves a three-rung encoder ladder from a per-profile

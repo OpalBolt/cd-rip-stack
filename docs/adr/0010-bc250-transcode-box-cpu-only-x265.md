@@ -72,7 +72,7 @@ Decisions baked into the hardware path, each paid for on the bench:
 
 - width is cropped to VCN's 64-pixel alignment before upload (720→704 on
   DVDs, inside the ITU overscan); the hardware's own padding bleeds a
-  stretched right edge; height is aligned too since ADR 0026 (the
+  stretched right edge; height is aligned too since ADR 0027 (the
   conformance window left green rows in the frame)
 - bwdif with deint=interlaced replaces detelecine+decomb — progressive
   frames pass untouched; NTSC telecine loses inverse-telecine (PAL

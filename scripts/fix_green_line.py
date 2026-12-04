@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Repair the green bottom rows VCN padding baked into library encodes (ADR 0026).
+"""Repair the green bottom rows VCN padding baked into library encodes (ADR 0027).
 
 Scans every library .mkv (one frame at 50%, bottom 16 rows; a row is green
 when G > 40 and G > 1.8x R and B) and re-encodes the green ones with the
