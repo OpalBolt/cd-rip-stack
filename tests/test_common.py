@@ -465,7 +465,7 @@ class TestInterruptedRunLog:
 
 
 def test_note_echo_false_logs_without_the_stderr_tee(tmp_path, capsys):
-    log = skive.common.RipLog("skive tag", "beets", root=tmp_path)
+    log = skive.common.RipLog("skive file-music", "skive", root=tmp_path)
     log.start()
     log.note("cd", "filed", echo=False)
     assert capsys.readouterr().err == ""

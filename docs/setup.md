@@ -10,8 +10,7 @@ alike. After this page, you can run any command; workflows live on the
 skive runs in one container — the skive box (CONTEXT.md): a Fedora image
 built from this repo's Containerfile with every tool baked in — makemkv,
 cyanrip, ffmpeg, mkvtoolnix, tesseract with eng+dan data, seconv, rsync,
-skive itself, and the beets stack with the GStreamer bits its replaygain
-plugin needs. The host installs none of them. `./skive <cmd>` runs any
+skive itself. The host installs none of them. `./skive <cmd>` runs any
 skive command in the box; bare `./skive` opens a shell in it.
 
 Host prep, once per machine (the sg module and the cdrom group matter only
@@ -50,18 +49,16 @@ Keys come from the process environment — skive itself never reads a
 repo and passes the vars into the box (`.env.example` records them all).
 Inside a `./skive` shell, `env | grep VAR` shows what skive sees.
 
-| Variable | Meaning |
-|---|---|
-| `TMDB_API_KEY` | TMDB API key, for movie/TV naming on `rip movie` / `rip tv` |
-| `MAKEMKV_KEY` | MakeMKV key, written into MakeMKV's settings at startup — env wins; unset keeps the remind-only path (the free beta key rotates every 30 days; an expired key refuses BD rips with fix instructions, ADR 0016 — DVD and CD rips are unaffected) |
-| `VIDEOS_MOUNT` / `MUSIC_MOUNT` | override the share mountpoints (default `/mnt/videos` / `/mnt/music`) |
-| `RIP_MINLENGTH` | title-scan minimum length in seconds (default `120`) |
+| Variable                       | Meaning                                                                                                                                                                                                                                         |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TMDB_API_KEY`                 | TMDB API key, for movie/TV naming on `rip movie` / `rip tv`                                                                                                                                                                                     |
+| `MAKEMKV_KEY`                  | MakeMKV key, written into MakeMKV's settings at startup — env wins; unset keeps the remind-only path (the free beta key rotates every 30 days; an expired key refuses BD rips with fix instructions, ADR 0016 — DVD and CD rips are unaffected) |
+| `VIDEOS_MOUNT` / `MUSIC_MOUNT` | override the share mountpoints (default `/mnt/videos` / `/mnt/music`)                                                                                                                                                                           |
+| `RIP_MINLENGTH`                | title-scan minimum length in seconds (default `120`)                                                                                                                                                                                            |
 
-Three names the code reads that are never operator config: `MAKEMKV_INFO`
+Two names the code reads that are never operator config: `MAKEMKV_INFO`
 overrides the makemkv info binary (test seam — also how scan dumps replay,
-below); `SKIVE_TAG_RUN` / `SKIVE_TAG_MODE` are set and restored by `skive
-tag` around its beets child; `VIDEOS` is a default in the legacy
-`scripts/backfill.py` only.
+below); `VIDEOS` is a default in the legacy `scripts/backfill.py` only.
 
 ## Share mounts
 
@@ -105,9 +102,10 @@ their own `d<N>`.
 ## Logging
 
 Logs live on the share each command works on: video commands (`rip movie`,
-`rip tv`, `transcode`) under `VIDEOS_MOUNT`, `rip music` and `tag` under
-`MUSIC_MOUNT` — `sync-sd` works on the music library but its log lands under
-`VIDEOS_MOUNT` too (the log root defaults there). Three things, under `logs/`:
+`rip tv`, `transcode`) under `VIDEOS_MOUNT`, `rip music` and `file-music`
+under `MUSIC_MOUNT` — `sync-sd` works on the music library but its log lands
+under `VIDEOS_MOUNT` too (the log root defaults there). Three things, under
+`logs/`:
 
 - `rip.jsonl` — the run log: one JSON line per event, append-only. Each line
   is `{ts, run, script, software, name, phase, status, elapsed_s}`; `run` is
@@ -116,10 +114,10 @@ Logs live on the share each command works on: video commands (`rip movie`,
   and it survives everything.
 - `raw/<run>.jsonl` — the raw log: that run's verbatim tool output, one line
   per line. Deleted on a clean exit; kept when the run is interrupted or
-  fails, and kept by `tag` when an album is left in `rip/` — so one failure's
-  full tool output sits next to its run-log lines.
+  fails, and kept by `file-music` when an album is left in `rip/` — so one
+  failure's full tool output sits next to its run-log lines.
 - `scan/<run>_<volume-label>.txt` — scan dumps: the verbatim `makemkvcon
-  info` output of every full disc scan, never deleted. A scan is the one
+info` output of every full disc scan, never deleted. A scan is the one
   moment the disc's whole structure is in hand; questions surface later, when
   the disc may already be out of the drive. Replay a dump through the
   scanner with `MAKEMKV_INFO="cat <dump>"`.

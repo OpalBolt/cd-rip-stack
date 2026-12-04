@@ -1,12 +1,12 @@
 # Music
 
-`rip music`, `tag` and `sync-sd`: CD → staged album → filed library → SD card
-in one flow. Staging is `/mnt/music/rip/<music source>/<album>/`, one album
-folder each ([nas-layout](nas-layout.md)); the source decides how `tag` files
-it: `cd/` (a cyanrip rip), `bandcamp/` and `other/` (downloads — no staging
-command yet, roadmap work: unzip or copy them in by hand, then skip to
-`tag`). Nothing in this flow has run against real hardware yet — written from
-the code and its tests.
+`rip music`, `file-music` and `sync-sd`: CD → staged album → filed library →
+SD card in one flow. Staging is `/mnt/music/rip/<music source>/<album>/`, one
+album folder each ([nas-layout](nas-layout.md)): `cd/` (a cyanrip rip),
+`bandcamp/` and `other/` (downloads — no staging command yet, roadmap work:
+unzip or copy them in by hand, then skip to `file-music`). All three sources
+file identically, by their own tags. Nothing in this flow has run against real
+hardware yet — written from the code and its tests.
 
 ## rip music
 
@@ -88,49 +88,39 @@ disc index's skip lists — manually skipped tracks beside the stall guard's
 stalled ones, so the record tells the disc's whole story and a holed re-rip
 honors both universes. If cyanrip's report cannot be parsed, the record is
 still written without the AccurateRip results and the run log calls it out.
-`tag` merges into it later.
+`file-music` carries the record into the library folder when it files: the
+filing facts get stamped and the track list rebuilt from the filed files.
 
-## tag
+## file-music
 
 ```bash
-skive tag                      # files all sources in order: cd, other, bandcamp
-skive tag cd                   # files only cd (or bandcamp / other)
+skive file-music               # files all sources in order: cd, other, bandcamp
+skive file-music --source cd   # files only cd (or bandcamp / other)
 ```
 
-The share mounts, empty sources are skipped, and each source gets its own
-beets import. Filing **moves** (`move: yes` in `src/config/beets-config.yaml`):
-anything still in `rip/` is unfiled and offered again next run, an album
-skipped at the beets prompt stays in `rip/`, duplicate albums prompt (keep
-both / remove / merge), and after each source the run log marks every staged
-album `filed` or `left`. The mode follows the source: `cd` and `other` get
-normal MusicBrainz autotagging; `bandcamp` imports as-is (`-A`) — tags stay
-as they came, but the album still gets its library path, ReplayGain, cover
-art and genres.
+The share must exist (mounted NAS share, or a local path — skive warns), empty
+sources are skipped, and filing trusts the tags each source wrote: mutagen
+reads them, nothing is re-guessed or rewritten. From the tags it builds the
+library path — The-aware artist folder, `YYYY Album` album folder, tracks
+named `NN - Title`; compilation and soundtrack tracks keep their own artist
+in the name. Routing: albumartist "Various Artists" or a COMPILATION flag
+files the album to `_Compilations/`; a MusicBrainz-proven soundtrack or
+single files to `_Soundtracks/` or `_Singles/<Artist>/`. ReplayGain is
+computed via ffmpeg only when the tags lack it — CD rips arrive pre-tagged
+and file fast. Art resolves by priority: an image already in the album
+folder, then art embedded in the tags, then one Cover Art Archive fetch,
+saved as `cover.jpg`. Each filed album carries its `validation.json` —
+filing facts stamped, track list rebuilt — plus cyanrip's `.log`/`.cue`
+sidecars, suffixed `<Album> CD<n>` for multi-disc albums.
 
-beets runs in its own interactive session, which skive does not touch. Around
-it, skive prints one line per album (`✓ filed <album>`, `! left <album>: still
-in rip/cd`) and ends on one result line, for example `✓ 3 filed · 12s` or
+skive prints one line per album (`✓ filed <album>`, `! left <album>:
+<reason>`) and ends on one result line, for example `✓ 3 filed · 12s` or
 `! 3 filed · 1 left · 12s — see /mnt/music/logs/rip.jsonl (run <id>)`. Piped,
-the symbols become `ok` and `warn`.
-
-Each filed album ends with a `validation.json` provenance record: source,
-release identity, track list, and per disc the tag run, date and mode. The
-local plugin (`src/beetsplug/skive_album.py`) merges into any record already in
-the destination — filing disc 2 keeps disc 1's AccurateRip proof — and
-carries the cyanrip `.log`/`.cue` sidecars into the album folder, suffixed
-` CD<n>` for multi-disc albums. The beets DB (`/mnt/music/music.db`) and
-import log (`/mnt/music/logs/import.log`) live on the share; the config is
-passed with `-c`, so nothing depends on your cwd or a per-machine beets
-config dir.
-
-Two gotchas, both hit at the keyboard:
-
-- **Do not hand-run `beet import`.** It files albums, but the album plugin
-  does not load — only `skive tag` starts the beets child with the package
-  root on `PYTHONPATH` — so a hand-run import writes no provenance record and leaves
-  the `.log`/`.cue` sidecars behind. Use `skive tag`.
-- **replaygain needs a GStreamer/GI stack** on this box or beets fails at
-  start-up. The install is on [setup](setup.md).
+the symbols become `ok` and `warn`. A destination folder that already exists
+defers loudly — the album stays in `rip/`, never merged, never deleted. The
+move is one atomic folder rename, so Ctrl+C between albums loses nothing (the
+in-flight album stays whole in `rip/` too). An empty share exits clean with a
+`nothing to file` result line.
 
 ## sync-sd
 
@@ -163,18 +153,8 @@ noted and skipped. Scopes and semantics: [tools](tools.md).
 ## Existing library
 
 One-time steps for a library that predates this pipeline. Run from the repo.
-Seed the beets DB so the first `skive tag` knows what is already filed:
-
-```bash
-uv run beet -c src/config/beets-config.yaml import -A -C -M /mnt/music/library
-```
-
-`-A` adds as-is (no autotagging), `-C` no copy, `-M` no move. `-M` matters:
-the config sets `move: yes`, and `-C` alone does not turn it off — without
-`-M` the seed renames files to their tagged paths.
-
-Backfill records for albums that never got one (dry run by default — prints
-every planned write, never replaces an existing record):
+Backfill validation records for albums filed back then without one (dry run
+by default — prints every planned write, never replaces an existing record):
 
 ```bash
 uv run python scripts/backfill_albums.py          # dry run: prints every planned write
@@ -184,6 +164,9 @@ uv run python scripts/backfill_albums.py --root /mnt/music
 
 Reconstructed records carry `source: unknown`, the release identity found in
 tags, and per-track file/duration/format — no AccurateRip data.
+
+The old import database and its log still sit on the share, orphaned —
+nothing reads or writes them; delete them whenever.
 
 Record shape and run-log mechanics live in CONTEXT.md — internals stay there.
 

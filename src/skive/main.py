@@ -1,5 +1,5 @@
 """skive main entry point — argparse dispatch for rip movie|tv|music, transcode,
-tag, sync-sd, validate."""
+file-music, sync-sd, validate."""
 
 import argparse
 import sys
@@ -26,10 +26,10 @@ def cmd_rip_music(args):
     rip_music(args)
 
 
-def cmd_tag(args):
-    from skive.tag import tag
+def cmd_file_music(args):
+    from skive.file_music import file_music
 
-    tag(args)
+    file_music(args)
 
 
 def cmd_sync_sd(args):
@@ -148,14 +148,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rip_music_parser.set_defaults(func=cmd_rip_music)
 
-    tag_parser = subparsers.add_parser("tag", help="tag and file music")
-    tag_parser.add_argument(
-        "source",
-        nargs="?",
+    file_music_parser = subparsers.add_parser(
+        "file-music", help="file staged music into the library by its own tags"
+    )
+    file_music_parser.add_argument(
+        "--source",
         choices=["cd", "bandcamp", "other"],
+        default=None,
         help="music source to file (default: cd, other, bandcamp)",
     )
-    tag_parser.set_defaults(func=cmd_tag)
+    file_music_parser.set_defaults(func=cmd_file_music)
 
     sync_sd_parser = subparsers.add_parser("sync-sd", help="sync music library to SD card")
     sync_sd_parser.add_argument(

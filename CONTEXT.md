@@ -112,7 +112,7 @@ One `skive transcode` run by default encodes every staged main feature — unlim
 _Avoid_: batch size, throttle
 
 **Already-in-library skip**:
-Transcode never re-encodes what the library holds: a staged main (or TV episode) whose library file already exists is skipped before any copy or encode — the staged sources park under `lossless/<type>/<Name (Year)>/`, and a source lossless already holds is a duplicate, deleted. Unmarked extras ride the skip's disposal as they ride a shipped main; the skip logs one note per unit naming every file's fate (parked/deleted) and never burns a session-cap slot. Extras (rolled ` - Extra NN` names) and marked extras are not covered.
+Transcode never re-encodes what the library holds: a staged main (or TV episode) whose library file already exists is skipped before any copy or encode — the staged sources park under `lossless/<type>/<Name (Year)>/`, and a source lossless already holds is a duplicate, deleted. Unmarked extras ride the skip's disposal as they ride a shipped main; the skip logs one note per unit naming every file's fate (parked/deleted) and never burns a session-cap slot. Extras (rolled `<Name (Year)> - Extra NN` names) and marked extras are not covered.
 _Avoid_: dup skip, re-rip skip
 
 **Junk label**:
@@ -148,11 +148,15 @@ The video library's audio rule, applied per track at transcode on every backend:
 _Avoid_: no-PCM, audio passthrough
 
 **Staging**:
-Finished lossless rips waiting for their next step. Video stages under `/mnt/videos/rip/<type>/<Name (Year)>/d<disc>/` — one folder per title, `d<disc>` is the ripping drive so parallel drives never collide on junk labels; promotion moves finished files up into the `<Name (Year)>` folder. The `<type>` level (`movies` or `tv`) is what tells transcode a file is TV. Music stages under `/mnt/music/rip/<music source>/<album>/` — one folder per album, the source level tells `tag` how to file it; `tag` moves it into the library, so an album still in `rip/` is not yet filed. A mid-rip file still wears its junk label.
+Finished lossless rips waiting for their next step. Video stages under `/mnt/videos/rip/<type>/<Name (Year)>/d<disc>/` — one folder per title, `d<disc>` is the ripping drive so parallel drives never collide on junk labels; promotion moves finished files up into the `<Name (Year)>` folder. The `<type>` level (`movies` or `tv`) is what tells transcode a file is TV. Music stages under `/mnt/music/rip/<music source>/<album>/` — one folder per album, and `file-music` moves it into the library, so an album still in `rip/` is not yet filed. A mid-rip file still wears its junk label.
 
 **Music source**:
-Where an album came from: `cd` (a cyanrip rip), `bandcamp` (a download), or `other` (any other download). The first folder under `/mnt/music/rip/`; `cd` and `other` are autotagged by beets against MusicBrainz, `bandcamp` keeps its own tags (`beet import -A`) but still gets the library path, ReplayGain and art.
+Where an album came from: `cd` (a cyanrip rip), `bandcamp` (a download), or `other` (any other download). The first folder under `/mnt/music/rip/`; all three arrive fully tagged and file identically by their own tags — the source decides where an album waits, never how it files — with ReplayGain and art filled in only where the tags lack them.
 _Avoid_: ingestion method, origin
+
+**Filing**:
+The step that moves a staged album into the library by its own tags (ADR 0026) — trusting what its source wrote, filling in only what is missing: ReplayGain when the tags lack it, art when no image rides with the album. One atomic folder rename per album, carrying the album's provenance record and sidecars with it; a destination that already exists defers loudly, never merges.
+_Avoid_: tagging, import, autotag
 
 **Lossless folder**:
 Where `-Keep` parks lossless sources after transcode, until the encode is verified by eye and purged by hand: `lossless/<type>/<Name (Year)>/`. Never clobbered, never auto-deleted. Replaces the old flat `rip-DONE`.
@@ -165,15 +169,15 @@ _Avoid_: failed folder, retry queue
 ### Validation
 
 **Validation file**:
-`validation.json`, born in the title folder at rip: TMDB id/type/runtime, volume label, per-title durations and check results, plus the chosen main and part-set record. A TV show holds one document per show — every season with its episodes (the current actuals) and its disc index (volume label, run, the episodes each rip run staged). Travels staging → transcode → library (TV: into each Season folder beside the encodes); transcode appends its encode results to it. Pre-feature rips get theirs reconstructed by `scripts/backfill_validation.py` (dry-run default, `--apply` writes). An album holds a `kind: "album"` document: music source, release identity (MusicBrainz id or Bandcamp URL), per-track file/duration/format, and a disc index (run, drive offset, per-track AccurateRip status, confidence and CRC32 for `cd`). A CD rip's record is born complete in `rip/cd/<album>/` — cyanrip's report names the release, every track, and each checksum; downloads get theirs at filing. The filing step stamps each disc's filing facts, rebuilds the track list from the filed files, and carries the document into the library album folder together with cyanrip's `.log`/`.cue`. AccurateRip results are proof, never a gate: a disc missing from the database still rips and exits clean, with its not_found tracks named in the run log. Pre-feature albums get a `reconstructed` one (source `unknown`, no AccurateRip).
-_Avoid_: manifest, metadata file, verification.json
+`validation.json`, born in the title folder at rip: TMDB id/type/runtime, volume label, per-title durations and check results, plus the chosen main and part-set record. A TV show holds one document per show — every season with its episodes (the current actuals) and its disc index (volume label, run, the episodes each rip run staged). Travels staging → transcode → library (TV: into each Season folder beside the encodes); transcode appends its encode results to it. Pre-feature rips get theirs reconstructed by `scripts/backfill_validation.py` (dry-run default, `--apply` writes). An album holds a `kind: "album"` document: music source, release identity (MusicBrainz id or Bandcamp URL), per-track file/duration/format, and a disc index (run, drive offset, per-track AccurateRip status, confidence and CRC32 for `cd`). A CD rip's record is born complete in `rip/cd/<album>/` — cyanrip's report names the release, every track, and each checksum; downloads get theirs at filing. The filing step stamps each disc's filing facts, rebuilds the track list from the filed files, and carries the document into the library album folder together with cyanrip's `.log`/`.cue`. AccurateRip results are proof, never a gate: a disc missing from the database still rips and exits clean, with its not*found tracks named in the run log. Pre-feature albums get a `reconstructed` one (source `unknown`, no AccurateRip).
+\_Avoid*: manifest, metadata file, verification.json
 
 **Candidate main**:
 A movie-rip title at or above the main floor (2400 s). One candidate near the TMDB runtime names the main outright; several near it prefill the biggest as main with the ambiguity named in the notes — restated at the table with `m`.
 _Avoid_: main title, feature-length title
 
 **Library checker**:
-The consistency pass over `library/` (`skive validate`): durations vs TMDB, duplicate ids, stray staging names (`_tNN` and old `_eNN` labels), missing episodes. Ratio rows carry a severity — red once the deviation exceeds what a PAL-vs-NTSC conversion explains — and a Δ-from-norm value. `--json` emits the report as data; `--issues` shows only the problems plus a per-folder action plan. Report-only except `--fix`, the one mutation: it renames staging-labelled `extras/` files to the ` - Extra NN` form.
+The consistency pass over `library/` (`skive validate`): durations vs TMDB, duplicate ids, stray staging names (`_tNN` and old `_eNN` labels), missing episodes. Ratio rows carry a severity — red once the deviation exceeds what a PAL-vs-NTSC conversion explains — and a Δ-from-norm value. `--json` emits the report as data; `--issues` shows only the problems plus a per-folder action plan. Report-only except `--fix`, the one mutation: it renames staging-labelled `extras/` files to the `<Name (Year)> - Extra NN` form.
 _Avoid_: lint, audit (that name belongs to the ratio audit)
 
 ### Search
@@ -282,7 +286,7 @@ The per-track rip budget in `rip music`: a track may not rip and encode longer t
 _Avoid_: timeout, watchdog, kill counter
 
 **Run log**:
-The durable event record every run appends over NFS: `logs/rip.jsonl` on the videos share for video runs, on the music share for music runs (`rip music`, `tag` — a `tag` run also logs one `filed`/`left` line per album) — one JSON object per line (`ts, run, script, software, name, phase, status, elapsed_s`). A `rip music` run logs `name` as `-` until cyanrip reports the disc's identity, then carries `Album artist - Album` from cyanrip's header on every later line; a failed run keeps `-`. A transcode run logs one timed line per part — `copy`, `merge`, `subs`, `encode` — each with its own `elapsed_s` and the part's numbers in `status` (`5744 MB at 64 MB/s`), so copy slippage and encode slippage are separable trends; a phase that dies mid-run closes with `FAIL` and its elapsed. Replaces the old 8-column text `rip.log`.
+The durable event record every run appends over NFS: `logs/rip.jsonl` on the videos share for video runs, on the music share for music runs (`rip music`, `file-music` — a `file-music` run also logs one `filed`/`left` line per album) — one JSON object per line (`ts, run, script, software, name, phase, status, elapsed_s`). A `rip music` run logs `name` as `-` until cyanrip reports the disc's identity, then carries `Album artist - Album` from cyanrip's header on every later line; a failed run keeps `-`. A transcode run logs one timed line per part — `copy`, `merge`, `subs`, `encode` — each with its own `elapsed_s` and the part's numbers in `status` (`5744 MB at 64 MB/s`), so copy slippage and encode slippage are separable trends; a phase that dies mid-run closes with `FAIL` and its elapsed. Replaces the old 8-column text `rip.log`.
 _Avoid_: verification log, event log
 
 **Raw log**:

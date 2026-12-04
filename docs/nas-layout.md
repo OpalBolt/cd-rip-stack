@@ -39,25 +39,23 @@ Point Jellyfin at `/mnt/videos/library` — the single library root.
 /mnt/music/
   rip/<music source>/<album>/       staging: albums not yet filed
   library/<Artist>/<Year Album>/    filed albums — one flat folder of tracks per album, by album artist
-    _Singles/<Artist>/              one-off tracks, filed by track artist
+    _Singles/<Artist>/<Year Title>/ single releases
     _Soundtracks/<Year Album>/      soundtracks
     _Compilations/<Year Album>/     compilations
-  music.db                          the beets database
-  logs/rip.jsonl                    the run log — rip music and tag append here
+  logs/rip.jsonl                    the run log — rip music and file-music append here
   logs/raw/<run>.jsonl              one run's raw tool output
-  logs/import.log                   beets' own import log
 ```
 
-The library is by artist, not by music source: `tag` files every album under
-its album artist ("The"-prefixes sort under the next word), with the year
-prefixed so folders sort chronologically. Tracks drop straight into the album
-folder — disc subfolders are dropped.
+The library is by artist, not by music source: `file-music` files every album
+under its album artist ("The"-prefixes sort under the next word), with the
+year prefixed so folders sort chronologically. Tracks file into the album
+folder in whatever shape the rip staged — a multi-disc rip keeps its disc
+subfolders; filing invents no flattening.
 
 The `<music source>` level is one of `cd` (a cyanrip rip), `bandcamp` (a
-Bandcamp download) or `other` (any other download). It decides how `tag`
-files the album: `cd` and `other` are autotagged against MusicBrainz,
-`bandcamp` keeps its own tags as-is. Either way the album gets the library
-path, ReplayGain and art.
+Bandcamp download) or `other` (any other download). It records where an album
+came from; all three file by their own tags, and an album gets ReplayGain
+fill-in and art resolution when its tags lack them.
 
 ## Staging: junk label → promotion → rename
 
@@ -78,8 +76,8 @@ the queue. What "still in `rip/`" means per pipeline:
 
 - Video: ripped lossless, not yet transcoded — `rip/` is transcode's input
   queue.
-- Music: not yet filed — `tag` moves the album into the library (beets
-  `move: yes`), so an album still in `rip/` is not in the library yet.
+- Music: not yet filed — `file-music` moves the album into the library in
+  one atomic rename, so an album still in `rip/` is not in the library yet.
   Music has no junk labels or `d<disc>/`; only the album folder under its
   music source.
 
@@ -94,7 +92,7 @@ lossless source is never destroyed before its encode is proven.
 - `issues/` — a transcode or subtitle-pass failure quarantines the lossless
   source here together with that run's `rip.jsonl` lines and raw log, so
   everything about one failure sits in one folder. `skive transcode
-  --retry` walks `issues/` instead of `rip/`; the source leaves only on
+--retry` walks `issues/` instead of `rip/`; the source leaves only on
   success.
 
 The `logs/` files are explained on [setup](setup.md). Vocabulary and the
