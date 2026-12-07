@@ -273,6 +273,11 @@ fi
 
     monkeypatch.setenv("VIDEOS_MOUNT", str(vid))
     monkeypatch.setenv("VIDEO_WORK_DIR", str(work))
+    # vid is the share, faked at the mountinfo seam share_status reads —
+    # a silent pass keeps the run opener the first line of captured output
+    info = tmp_path / "mountinfo"
+    info.write_text(f"36 35 0:1 / {vid} rw - nfs src rw\n", encoding="utf-8")
+    monkeypatch.setattr("skive.common._MOUNTINFO", str(info))
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
     monkeypatch.chdir(tmp_path)
     # _find_tool prefers /usr/bin on the real box (the mise shim bleed); the
@@ -1990,7 +1995,7 @@ def test_unreachable_share_fails_loudly(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("VIDEOS_MOUNT", str(tmp_path / "nope"))
     rc = transcode.run_transcode(Args())
     assert rc == 1
-    assert "not reachable" in capsys.readouterr().err
+    assert "does not exist" in capsys.readouterr().err
 
 
 # -- Interrupt (Ctrl+C), skive.common's POSIX arm ---------------------------------

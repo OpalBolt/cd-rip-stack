@@ -7,6 +7,11 @@ dated heading.
 
 ## Unreleased
 
+- fix: share checks read `/proc/self/mountinfo` and classify by fstype, so
+  a bind of a local directory no longer passes as the NAS share — a stray
+  `MUSIC_MOUNT` once quietly filed a day's CD rips into `/tmp`. rip, file-music,
+  transcode and sync-sd refuse a local target unless `SKIVE_ALLOW_LOCAL=1`
+  is exported (the dev-box opt-in).
 - fix: the VAAPI rungs crop the height to 16 as well (`floor(ih/16)*16`), so
   VCN's padding no longer shows as 8 green rows at the bottom of encodes
   (ADR 0027). `scripts/fix_green_line.py` scan-finds the green files in the

@@ -72,7 +72,7 @@ def rip_music(args) -> None:
 
     music_mnt = os.environ.get("MUSIC_MOUNT", "/mnt/music")
 
-    ensure_share(music_mnt, "MUSIC_MOUNT")
+    ensure_share(music_mnt, "MUSIC_MOUNT", require_share=True)
     rip_dir = Path(music_mnt) / "rip" / "cd"
     rip_dir.mkdir(parents=True, exist_ok=True)
 

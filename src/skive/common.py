@@ -292,13 +292,48 @@ class RipLog:
             self._raw_log.unlink(missing_ok=True)
 
 
+_MOUNTINFO = "/proc/self/mountinfo"
+_NETWORK_FSTYPES = frozenset({"nfs", "nfs4", "cifs"})
+
+
+def _unescape(field: str) -> str:
+    """mountinfo escapes space/tab/newline in paths as \\040 \\011 \\012."""
+    return re.sub(r"\\(\d{3})", lambda m: chr(int(m.group(1), 8)), field)
+
+
+def _mount_fstype(path: Path) -> str | None:
+    """The filesystem type mounted at path, or None when nothing is.
+
+    mountinfo, not is_mount(), is the truth here: a bind of a local dir is
+    a mountpoint too, and only mountinfo names the fstype behind either —
+    nfs for the share, tmpfs for a /tmp bind wearing the share's path.
+    """
+    try:
+        lines = Path(_MOUNTINFO).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        parts = line.split()
+        try:
+            sep = parts.index("-", 6)
+        except ValueError:
+            continue
+        if _unescape(parts[4]) == str(path):
+            return parts[sep + 1]
+    return None
+
+
 def share_status(mnt: str, env_var: str = "") -> tuple[str, str]:
-    """The share root's status as (kind, msg): ok mountpoint, warn local
-    dir, fail missing or not set. The decision half of ensure_share — it
-    exits and prints, this only decides, so doctor's rows can reuse it."""
+    """The share root's status as (kind, msg): ok network share, warn local
+    filesystem or directory, fail missing or not set. The decision half of
+    ensure_share — it exits and prints, this only decides, so doctor's rows
+    can reuse it."""
     path = Path(mnt).resolve()
-    if path.is_mount():
-        return "ok", f"{mnt} is a mountpoint"
+    fstype = _mount_fstype(path)
+    if fstype in _NETWORK_FSTYPES:
+        return "ok", f"{mnt} is a {fstype} share"
+    if fstype is not None:
+        return "warn", f"{mnt} is a {fstype} mount, not a network share"
     if path.is_dir():
         return "warn", f"{mnt} is a local directory, not a mountpoint"
     if env_var and env_var not in os.environ:
@@ -316,8 +351,13 @@ def share_status(mnt: str, env_var: str = "") -> tuple[str, str]:
     return "fail", msg
 
 
-def ensure_share(mnt: str, env_var: str = "") -> None:
-    """Verify the share root — a mountpoint passes, a local dir warns.
+def ensure_share(mnt: str, env_var: str = "", require_share: bool = False) -> None:
+    """Verify the share root — a network share passes, anything local warns.
+
+    Writing commands pass require_share=True: a local filesystem or
+    directory then fails instead of warning — a stray MUSIC_MOUNT at a
+    /tmp bind must never quietly become the library. SKIVE_ALLOW_LOCAL=1
+    opts back in, for a dev box that files into a local tree on purpose.
 
     skive never mounts anything; this only reports what the operator
     provided. A symlink counts: it resolves to the mountpoint it points
@@ -327,15 +367,25 @@ def ensure_share(mnt: str, env_var: str = "") -> None:
         mnt: Share root path (e.g., /mnt/videos)
         env_var: the override the caller read (e.g. VIDEOS_MOUNT); when it
             is not set at all, the error names the missing export
+        require_share: refuse a local target — for commands that write
+            staging or the library
 
     Raises:
-        SystemExit: If the path does not exist
+        SystemExit: If the path does not exist, or is local under
+            require_share without SKIVE_ALLOW_LOCAL=1
     """
     kind, msg = share_status(mnt, env_var)
     if kind == "ok":
         return
     if kind == "warn":
-        ui.warn(f"{mnt} is not a mountpoint — using it as a local share")
+        if require_share and os.environ.get("SKIVE_ALLOW_LOCAL") != "1":
+            ui.fail(
+                f"{msg} — refusing to write the library there. Mount the "
+                f"share, or export SKIVE_ALLOW_LOCAL=1 for a deliberate "
+                f"local share"
+            )
+            sys.exit(1)
+        ui.warn(msg)
         return
     ui.fail(msg)
     sys.exit(1)

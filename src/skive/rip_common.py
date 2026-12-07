@@ -44,7 +44,7 @@ def rip_preamble(kind: str, script: str, args) -> Preamble:
     the title's staging tree and purge its junk labels (CONTEXT.md: Staging)."""
     videos_mnt = os.environ.get("VIDEOS_MOUNT", "/mnt/videos")
 
-    ensure_share(videos_mnt, "VIDEOS_MOUNT")
+    ensure_share(videos_mnt, "VIDEOS_MOUNT", require_share=True)
     disc = getattr(args, "disc", 0)
 
     log = RipLog(script, "makemkvcon", "-")
