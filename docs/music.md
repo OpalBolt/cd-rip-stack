@@ -96,6 +96,7 @@ filing facts get stamped and the track list rebuilt from the filed files.
 ```bash
 skive file-music               # files all sources in order: cd, other, bandcamp
 skive file-music --source cd   # files only cd (or bandcamp / other)
+skive file-music -f            # files even when the MusicBrainz lookup fails
 ```
 
 The share must exist (mounted NAS share, or a local path — skive warns), empty
@@ -105,7 +106,14 @@ library path — The-aware artist folder, `YYYY Album` album folder, tracks
 named `NN - Title`; compilation and soundtrack tracks keep their own artist
 in the name. Routing: albumartist "Various Artists" or a COMPILATION flag
 files the album to `_Compilations/`; a MusicBrainz-proven soundtrack or
-single files to `_Soundtracks/` or `_Singles/<Artist>/`. ReplayGain is
+single files to `_Soundtracks/` or `_Singles/<Artist>/`. That lookup retries
+three times; when MusicBrainz still answers nothing, an album whose tags carry
+a release id stays in staging with `musicbrainz lookup failed — still in staging`
+and the next run retries routing and art together — `-f/--force` files it
+anyway, unproven, with a loud note (an album with no release id in its tags
+files on the tags alone, with an advisory note; a release MusicBrainz genuinely
+does not know reads the same — file it with `-f` if the tags are right).
+ReplayGain is
 computed via ffmpeg only when the tags lack it — CD rips arrive pre-tagged
 and file fast. Art resolves by priority: an image already in the album
 folder, then art embedded in the tags, then one Cover Art Archive fetch,

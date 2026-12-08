@@ -3,6 +3,7 @@
 import json
 import zipfile
 from datetime import date
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -883,7 +884,55 @@ def test_single_plausible_without_release_id_warns_but_files_default(tmp_path, m
     assert notes == ["single plausible but unproven (no release id)"]
 
 
-def test_musicbrainz_offline_files_default_with_note(tmp_path, monkeypatch, capsys):
+def test_musicbrainz_offline_gates_without_side_effects(tmp_path, monkeypatch, capsys):
+    """A release id the lookup cannot prove is transient — the album waits
+    in staging for a run that can, untouched: no gain, no art, no move."""
+    album = _stage_album(tmp_path, "cd", "Some Album [FLAC]", ["01 - Title.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - Title.flac": {
+                    "artist": ["Artist"],
+                    "albumartist": ["Artist"],
+                    "album": ["Some Album"],
+                    "date": ["2013"],
+                    "musicbrainz_albumid": [MATRIX_MBID],
+                    "tracknumber": ["1"],
+                    "title": ["Title"],
+                }
+            }
+        ),
+    )
+    monkeypatch.setattr(fm, "mb_release_types", lambda *a, **k: None)
+    art_calls = []
+    gain_calls = []
+
+    def gain(audio, key, value):
+        gain_calls.append(key)
+        return True
+
+    code, err = _run(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        gain_writes=gain,
+        art=lambda *a: art_calls.append(a),
+    )
+
+    assert code == 0
+    assert (album / "01 - Title.flac").exists()
+    assert not (tmp_path / "library" / "Artist").exists()
+    assert not art_calls
+    assert not gain_calls
+    assert err[0] == ("warn  left Some Album [FLAC]: musicbrainz lookup failed — still in staging")
+    left = [line for line in _log_lines(tmp_path) if line["name"] == "Some Album [FLAC]"]
+    assert "left" in [line["status"] for line in left]
+
+
+def test_musicbrainz_offline_forced_files_with_note(tmp_path, monkeypatch, capsys):
+    """-f files the album anyway — the loud unproven note rides along."""
     _stage_album(tmp_path, "cd", "Some Album [FLAC]", ["01 - Title.flac"])
     monkeypatch.setattr(
         fm,
@@ -904,7 +953,10 @@ def test_musicbrainz_offline_files_default_with_note(tmp_path, monkeypatch, caps
     )
     monkeypatch.setattr(fm, "mb_release_types", lambda *a, **k: None)
 
-    code, err = _run(tmp_path, monkeypatch, capsys)
+    class ForcedArgs:
+        force = True
+
+    code, err = _run(tmp_path, monkeypatch, capsys, args=ForcedArgs())
 
     assert code == 0
     filed = tmp_path / "library" / "Artist" / "2013 Some Album"
@@ -914,11 +966,114 @@ def test_musicbrainz_offline_files_default_with_note(tmp_path, monkeypatch, caps
     assert notes == ["musicbrainz lookup failed — special homes unproven"]
 
 
+def test_musicbrainz_offline_comp_gated_too(tmp_path, monkeypatch, capsys):
+    """Comp tags alone do not prove the home — a VA soundtrack would move
+    if the lookup could speak, so it waits with the rest."""
+    _stage_album(tmp_path, "cd", "Absolute Christmas [FLAC]", ["01 - Title.flac"])
+    monkeypatch.setattr(
+        fm,
+        "reader",
+        _reader(
+            {
+                "01 - Title.flac": {
+                    "artist": ["Track Artist"],
+                    "albumartist": ["Various Artists"],
+                    "album": ["Absolute Christmas"],
+                    "date": ["2013"],
+                    "musicbrainz_albumid": [MATRIX_MBID],
+                    "tracknumber": ["1"],
+                    "title": ["Title"],
+                }
+            }
+        ),
+    )
+    monkeypatch.setattr(fm, "mb_release_types", lambda *a, **k: None)
+
+    code, err = _run(tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    assert (tmp_path / "rip" / "cd" / "Absolute Christmas [FLAC]" / "01 - Title.flac").exists()
+    assert not (tmp_path / "library" / "_Compilations").exists()
+    assert any("musicbrainz lookup failed — still in staging" in line for line in err)
+
+
+def test_mb_release_types_retries_then_succeeds(monkeypatch):
+    """A 503-spiked lookup recovers within the retry budget."""
+    responses = [
+        OSError("503"),
+        OSError("503"),
+        {"release-group": {"id": MATRIX_MBID, "primary-type": "Album"}},
+    ]
+
+    def flaky_urlopen(request, timeout=None):
+        result = responses.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return StringIO(json.dumps(result))
+
+    sleeps = []
+    monkeypatch.setattr(fm.urllib.request, "urlopen", flaky_urlopen)
+    monkeypatch.setattr(fm.time, "sleep", sleeps.append)
+
+    types = fm.mb_release_types(MATRIX_MBID)
+
+    assert types == {"primary": "Album", "secondary": set(), "group": MATRIX_MBID}
+    assert sleeps == [fm._MB_PAUSE, fm._MB_PAUSE]
+
+
+def test_mb_release_types_retries_a_5xx_http_error(monkeypatch):
+    """A 503-shaped HTTPError is load, not the query — it retries like OSError."""
+    responses = [
+        HTTPError("https://musicbrainz.org", 503, "Service Unavailable", None, None),
+        {"release-group": {"id": MATRIX_MBID, "primary-type": "Album"}},
+    ]
+
+    def flaky_urlopen(request, timeout=None):
+        result = responses.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return StringIO(json.dumps(result))
+
+    sleeps = []
+    monkeypatch.setattr(fm.urllib.request, "urlopen", flaky_urlopen)
+    monkeypatch.setattr(fm.time, "sleep", sleeps.append)
+
+    assert fm.mb_release_types(MATRIX_MBID)["group"] == MATRIX_MBID
+    assert sleeps == [fm._MB_PAUSE]
+
+
+def test_mb_release_types_malformed_200_resolves_to_none(monkeypatch):
+    def garbage_urlopen(request, timeout=None):
+        return StringIO("not json at all")
+
+    sleeps = []
+    monkeypatch.setattr(fm.urllib.request, "urlopen", garbage_urlopen)
+    monkeypatch.setattr(fm.time, "sleep", sleeps.append)
+
+    assert fm.mb_release_types(MATRIX_MBID) is None
+    assert sleeps == [fm._MB_PAUSE, fm._MB_PAUSE]
+
+
+def test_mb_release_types_client_error_fails_fast(monkeypatch):
+    """A 4xx is the query's fault — no retries, no pacing waits."""
+
+    def not_found_urlopen(request, timeout=None):
+        raise HTTPError(request.full_url, 404, "Not Found", None, None)
+
+    sleeps = []
+    monkeypatch.setattr(fm.urllib.request, "urlopen", not_found_urlopen)
+    monkeypatch.setattr(fm.time, "sleep", sleeps.append)
+
+    assert fm.mb_release_types(MATRIX_MBID) is None
+    assert sleeps == []
+
+
 def test_mb_release_types_offline_returns_none(monkeypatch):
     def offline_urlopen(request, timeout=None):
         raise OSError("no network")
 
     monkeypatch.setattr(fm.urllib.request, "urlopen", offline_urlopen)
+    monkeypatch.setattr(fm.time, "sleep", lambda seconds: None)
     assert fm.mb_release_types("12345678-1234-1234-1234-123456789abc") is None
 
 

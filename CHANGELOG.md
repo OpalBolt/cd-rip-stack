@@ -7,6 +7,16 @@ dated heading.
 
 ## Unreleased
 
+- fix(music): a MusicBrainz outage no longer files albums unproven — the
+  release-type lookup retries 3x (1.1 s apart, a 4xx fails fast), and when the
+  tags carry a release id MB still cannot answer for, file-music leaves the
+  album in staging for a run that can prove its home; `-f/--force` opts back
+  in to file unproven with the loud note (the old behavior — comp-tagged
+  albums used to file unproven silently, a VA soundtrack landing in
+  `_Compilations/` instead of `_Soundtracks/`). A 503-day (2026-12-08)
+  proved the stakes: cyanrip aborted a rip at disc identification, and
+  `Sikken en Julefest` filed unproven, its CAA group-art fallback silently
+  skipped.
 - fix: share checks read `/proc/self/mountinfo` and classify by fstype, so
   a bind of a local directory no longer passes as the NAS share — a stray
   `MUSIC_MOUNT` once quietly filed a day's CD rips into `/tmp`. rip, file-music,

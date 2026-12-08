@@ -1,12 +1,11 @@
 """File staged music into the library by the tags its sources wrote.
 
-Rips and downloads arrive
-fully tagged — a raw Bandcamp zip is unpacked in staging first — so filing
-trusts the tags (mutagen), builds the library
-path from them, and moves each staged album in with one folder rename —
-art resolved in place first: a folder image, else embedded tags, else one
-Cover Art Archive fetch, saved as cover.jpg beside the tracks.
-atomic per album, so an interrupt never leaves a half-moved album, and a
+Rips and downloads arrive fully tagged — a raw Bandcamp zip is unpacked in
+staging first — so filing trusts the tags (mutagen), builds the library path
+from them, and moves each staged album in with one folder rename — art
+resolved in place first: a folder image, else embedded tags, else one Cover
+Art Archive fetch, saved as cover.jpg beside the tracks. The move is atomic
+per album, so an interrupt never leaves a half-moved album, and a
 destination that already exists defers loudly instead of merging. Filing carries
 provenance natively: the staged validation.json is stamped per disc and its
 track list rebuilt before the rename, so the record and the .log/.cue sidecars
@@ -15,7 +14,8 @@ ride the move.
 Routing: an album files under its The-aware albumartist unless the tags or
 MusicBrainz say otherwise — Various Artists or a COMPILATION flag to
 `_Compilations/`, a MusicBrainz soundtrack release group to `_Soundtracks/`,
-a Single/EP to `_Singles/`. Singles keep the artist/album-folder shape under
+a Single/EP to `_Singles/` — and a lookup that keeps failing leaves the
+album in staging for a retrying run, `-f/--force` filing it unproven. Singles keep the artist/album-folder shape under
 `_Singles/` so the whole-folder atomic rename, the provenance record and the
 .log/.cue sidecars stay uniform.
 """
@@ -31,6 +31,7 @@ import sys
 import tempfile
 import time
 import traceback
+import urllib.error
 import urllib.request
 import zipfile
 from collections.abc import Callable
@@ -70,6 +71,10 @@ IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png"})
 
 # MusicBrainz throttles anonymous clients; identify skive with a contact.
 _MB_UA = "skive (https://github.com/OpalBolt/cd-rip-stack)"
+# One lookup tries this many times, pausing between: the 503 "server
+# busy" MusicBrainz serves under load is usually gone by the next try.
+_MB_RETRIES = 3
+_MB_PAUSE = 1.1
 
 # Tests replace this callable; tiny non-audio files stand in for tracks.
 reader = mutagen_file
@@ -222,22 +227,32 @@ def _mb_release_id(meta: dict[str, str | None]) -> str | None:
 def mb_release_types(release_id: str, timeout: int = 10) -> dict | None:
     """The release's release-group types (primary + secondary) and the
     group's id, from one ws/2 query keyed by the exact ID the tags carry
-    — never autotag guessing. None on any failure: offline or unknown
-    falls back to the tag rules and the default path."""
+    — never autotag guessing. Up to _MB_RETRIES attempts, _MB_PAUSE
+    apart; None on any failure — offline or unknown is then the
+    filing gate's call, not a silent default-path file."""
     url = f"https://musicbrainz.org/ws/2/release/{release_id}?inc=release-groups&fmt=json"
-    request = urllib.request.Request(url, headers={"User-Agent": _MB_UA})
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            doc = json.load(response)
-    except Exception:  # noqa: BLE001 — urllib/JSON/OS failure resolves to None, never fatal
-        return None
-    group = doc.get("release-group") if isinstance(doc, dict) else None
-    types = group if isinstance(group, dict) else {}
-    return {
-        "primary": types.get("primary-type"),
-        "secondary": set(types.get("secondary-types") or []),
-        "group": types.get("id"),
-    }
+    for attempt in range(_MB_RETRIES):
+        if attempt:
+            time.sleep(_MB_PAUSE)
+        request = urllib.request.Request(url, headers={"User-Agent": _MB_UA})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                doc = json.load(response)
+            group = doc.get("release-group") if isinstance(doc, dict) else None
+            types = group if isinstance(group, dict) else {}
+            return {
+                "primary": types.get("primary-type"),
+                "secondary": set(types.get("secondary-types") or []),
+                "group": types.get("id"),
+            }
+        except urllib.error.HTTPError as err:
+            # 4xx is the query's fault, not load — retrying cannot fix it.
+            if 400 <= err.code < 500:
+                return None
+            continue
+        except Exception:  # noqa: BLE001, S112 — urllib/JSON/OS failure resolves to None, never fatal
+            continue
+    return None
 
 
 def _wants_comp_home(meta: dict[str, str | None]) -> bool:
@@ -772,7 +787,7 @@ def _carry(folder: Path, source: str, log: RipLog) -> None:
 
 
 def _file_album(
-    folder: Path, source: str, library: Path, log: RipLog, run=None
+    folder: Path, source: str, library: Path, log: RipLog, run=None, force: bool = False
 ) -> tuple[str, str | None]:
     """File one staged album folder. Returns ("filed", None) or
     ("left", reason) — the album is never merged or half-moved."""
@@ -799,9 +814,12 @@ def _file_album(
             note("soundtrack plausible but unproven (no release id)")
         if any(title and _SINGLE_HINT_RE.search(title) for title in titles):
             note("single plausible but unproven (no release id)")
-    elif release_types is None and not _wants_comp_home(meta):
-        # Comp tags alone still file the album — only an unproven special
-        # home is loud.
+    elif release_types is None:
+        # Comp or not, the home the lookup would prove — soundtrack,
+        # single — is a guess without it; the album waits in staging so a
+        # later run routes it right, never revisited once filed.
+        if not force:
+            return "left", "musicbrainz lookup failed — still in staging"
         note("musicbrainz lookup failed — special homes unproven")
     home, with_artist = _route(meta, release_types)
     destination = _destination(library, meta, folder, home)
@@ -863,7 +881,9 @@ def file_music(args, run=None) -> None:
             folders = [folder for folder in _album_folders(rip_dir / source) if _has_audio(folder)]
             for folder in folders:
                 try:
-                    status, reason = _file_album(folder, source, library, log, run)
+                    status, reason = _file_album(
+                        folder, source, library, log, run, force=bool(getattr(args, "force", False))
+                    )
                 except KeyboardInterrupt:
                     # The in-flight album was never moved — it stays whole
                     # in staging, so it counts as left, then the run ends.

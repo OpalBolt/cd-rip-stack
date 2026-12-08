@@ -40,6 +40,14 @@ def test_rip_tv_has_no_title_or_extras_flags(flag):
         build_parser().parse_args(["rip", "tv", flag])
 
 
+@pytest.mark.parametrize("flag", ["-f", "--force"])
+def test_file_music_force_flag_parses(flag):
+    """-f/--force opts out of the MusicBrainz filing gate."""
+    args = build_parser().parse_args(["file-music", flag])
+    assert args.force is True
+    assert build_parser().parse_args(["file-music"]).force is False
+
+
 # -- Interrupt fallback (CONTEXT.md: Interrupt): one line, exit 130 ------------
 
 
