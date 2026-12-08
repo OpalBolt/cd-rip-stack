@@ -270,26 +270,4 @@ fail  1 failed · 1 ok · 1h36m — see /mnt/videos/logs/rip.jsonl (run 93721d6e
 
 Tool lines show at `-v`/`-vv` (verbosity gates the console only).
 
-## Existing library: subtitle backfill
-
-The library predates the inline pass: encodes still carry embedded bitmap
-subtitles. One conversion fixes that in place — same subtitle engine as the
-batch, but the strip is verified and atomic:
-
-```bash
-uv run python scripts/backfill.py                  # the library at /mnt/videos/library (overnight-sized)
-uv run python scripts/backfill.py /tmp/test-lib    # small trial first
-```
-
-Per file: OCR to SRT sidecars, then a `mkvmerge --no-subtitles` remux that
-is only kept after verifying zero subtitle streams and unchanged
-audio+video — a failed file keeps its tracks and lands on the retry report
-`backfill-report.txt` in the library root. Extras trees are never touched;
-finished files and files with sidecars already present are skipped, so the
-run is resumable. Tools are probed up front (seconv, tesseract eng+dan,
-mkvmerge, ffprobe) and the run refuses to start without all of them.
-
-The BC-250 is retired from the transcode path; ADR 0010 records the path
-and its 2026-11 hardware revision (the laptop-only amendment).
-
 Related: [setup](setup.md) · [nas-layout](nas-layout.md) · [video](video.md) · [tools](tools.md)
