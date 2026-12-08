@@ -166,6 +166,10 @@ _Avoid_: rip-DONE, done folder
 Quarantine for lossless sources whose transcode or subtitle pass failed: `issues/<type>/<Name (Year)>/` — the source plus that run's `rip.jsonl`/raw log lines, contained together. `transcode.py --retry` re-runs items from here. Nothing in the pipeline deletes a source until its sidecars are verified — a failed file waits here for retry, never in `lossless/` (which is verified-and-pending-purge).
 _Avoid_: failed folder, retry queue
 
+**One-off**:
+A hand-run repair for library data from before its rule existed, or for one incident's damage. Never part of running the pipeline.
+_Avoid_: backfill script, repair script, utility
+
 ### Validation
 
 **Validation file**:
