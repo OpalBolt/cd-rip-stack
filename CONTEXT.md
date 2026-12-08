@@ -248,7 +248,7 @@ A kept bitmap track whose OCR yields zero cues — every image dropped as unread
 _Avoid_: empty track, blank track
 
 **Subtitle pass**:
-Extraction + OCR + naming that turns a main feature's or TV episode's tracks into sidecars. Runs inline at transcode for new rips; a one-off backfill covers the existing library.
+Extraction + OCR + naming that turns a main feature's or TV episode's tracks into sidecars. Runs inline at transcode.
 _Avoid_: subtitle extraction, sub rip
 
 ### Logging
