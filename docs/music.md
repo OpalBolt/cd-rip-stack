@@ -158,24 +158,6 @@ album hits `Artist / Album`, matching is a case-insensitive substring. No
 hits still exits 0 (did-you-mean when one is near); an unmountable share is
 noted and skipped. Scopes and semantics: [tools](tools.md).
 
-## Existing library
-
-One-time steps for a library that predates this pipeline. Run from the repo.
-Backfill validation records for albums filed back then without one (dry run
-by default — prints every planned write, never replaces an existing record):
-
-```bash
-uv run python scripts/backfill_albums.py          # dry run: prints every planned write
-uv run python scripts/backfill_albums.py --apply  # write the missing records
-uv run python scripts/backfill_albums.py --root /mnt/music
-```
-
-Reconstructed records carry `source: unknown`, the release identity found in
-tags, and per-track file/duration/format — no AccurateRip data.
-
-The old import database and its log still sit on the share, orphaned —
-nothing reads or writes them; delete them whenever.
-
 Record shape and run-log mechanics live in CONTEXT.md — internals stay there.
 
 Related: [setup](setup.md) · [nas-layout](nas-layout.md) · [tools](tools.md)

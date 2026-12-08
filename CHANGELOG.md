@@ -7,6 +7,9 @@ dated heading.
 
 ## Unreleased
 
+- the retired one-off scripts (`scripts/backfill*.py`, `sync-marks.py`,
+  `backlog-mark.py` and friends) are deleted — they live on in git history
+  if ever needed again
 - fix(music): a MusicBrainz outage no longer files albums unproven — the
   release-type lookup retries 3x (1.1 s apart, a 4xx fails fast), and when the
   tags carry a release id MB still cannot answer for, file-music leaves the
