@@ -4,8 +4,7 @@ Library encodes must ship with zero subtitle tracks: bitmap VobSub/PGS forces
 Jellyfin to transcode every subtitled play. This module holds the whole
 subtitle-pass policy (eng/dan only, forced always kept, per-language full-track
 dedupe by OCR cue count -> `.srt` / `.sdh`) and the tool invocations (ffprobe
-inventory, seconv OCR). Consumers: windows/transcode.py (`import subs`, script
-dir on sys.path) and scripts/backfill.py (Linux, import by path). Stdlib only —
+inventory, seconv OCR). Stdlib only —
 runs on a clean Windows python.exe.
 """
 

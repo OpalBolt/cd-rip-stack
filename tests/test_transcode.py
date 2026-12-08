@@ -1212,12 +1212,11 @@ def test_vaapi_all_lossless_title_transcodes_to_ac3(env, monkeypatch):
         assert "-map 0:s?" not in line  # subtitle handling unchanged
 
 
-# -- black-bar crop detection (the crop gate, ported from the trial oracle) ------
+# -- black-bar crop detection (the crop gate) ------
 
 
 def test_gate_matches_trial_self_check():
-    """The ported gate returns the trial script's self-check verdicts exactly
-    (scripts/crop_detect_test.py --self-check is the oracle)."""
+    """The ported gate returns the trial's self-check verdicts exactly."""
     cases = [  # (readings, width, height, expected crop or None)
         ([(0, 0, 0, 0)] * 6, 1024, 576, None),  # clean frame
         ([(0, 70, 0, 70)] * 6, 1024, 576, (0, 70, 0, 70)),  # plain letterbox

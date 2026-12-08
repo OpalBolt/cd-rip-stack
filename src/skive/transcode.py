@@ -1,6 +1,6 @@
 """skive transcode — batch re-encode rip/ staging into the Jellyfin library.
 
-BC-250 slices 02+03, ported from the frozen windows/transcode.py: the movie
+BC-250 slices 02+03: the movie
 MAIN arm with its inline subtitle pass. The batch walks the videos share's
 rip/ staging at both resting depths, skips junk labels, picks each movie's
 main (the validation file's recorded main, biggest-bytes only as the legacy
@@ -492,8 +492,7 @@ def _probe_duration(src: str, ffprobe_exe: str) -> int | None:
         return None
 
 
-# Black-bar crop detection (ported verbatim from the committed trial,
-# scripts/crop_detect_test.py, which stays the acceptance oracle): ~6
+# Black-bar crop detection: ~6
 # cropdetect probes spread over 10-90% of the duration; per-side bar is the
 # median across probes; at most one probe per side may dissent beyond
 # +/-4 px (a lone dissent is a credits/dark-scene outlier); sides under

@@ -171,7 +171,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sync_sd_parser.set_defaults(func=cmd_sync_sd)
 
-    # transcode — flags mirror the frozen windows/transcode.py one-for-one;
+    # transcode
     # -v/-vv live on the top level so they apply to every subcommand
     transcode_parser = subparsers.add_parser(
         "transcode", help="transcode staged lossless MKVs into the Jellyfin library"
