@@ -28,7 +28,9 @@ transcodes into Jellyfin/beets libraries. uv + mise tooling, editable install.
 ### ✅ Always
 
 - Land every change through a PR: branch, verify (tests + lint), write the PR
-  text to `.scratch/prs/`, then ask the operator to run `scripts/open-pr.sh`
+  text to `.scratch/prs/`, then open the PR through a permint grant:
+  `GH_TOKEN="$(permint token)" gh pr create` with the drafted text. The
+  operator approves each grant and owns the merge.
 - `feat`/`fix` PRs add a line under `## Unreleased` in `CHANGELOG.md` — the
   approver checks the entry exists before merging
 - Conventional-commit subjects, scopes matching the history
@@ -39,12 +41,12 @@ transcodes into Jellyfin/beets libraries. uv + mise tooling, editable install.
 
 ### 🚫 Never
 
-- Touch the remote — no push, no PR, no branch delete. The operator does all
-  GitHub actions; agents never hold that access
+- Touch the remote without a permint grant — `GH_TOKEN="$(permint token)" gh …`
+  is the only door; a failed Fetch is one loud line to the operator, never a
+  retry loop or a workaround. The operator approves each grant and owns the
+  merge
 - Commit `.env` or secrets
 - Commit to `main` or force-push any branch
-- Develop in `windows/` — legacy copies kept for reference; `skive/` is the
-  source of truth
 
 ## Docs discipline
 
