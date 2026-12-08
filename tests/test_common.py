@@ -276,33 +276,82 @@ class TestRipLog:
 
 
 class TestEnsureShare:
-    """Share-root checks — mountpoint silently, local dir with a warning."""
+    """Share-root checks — a network share passes silently, anything local
+    warns; a writing command refuses the local target unless opted in."""
 
-    def test_mountpoint_passes_silently(self, monkeypatch, capsys):
-        """Path is a mountpoint -> returns quietly, nothing spawned."""
+    def _mountinfo(self, monkeypatch, tmp_path, *mounts):
+        """Point the mountinfo seam at a fake naming each (path, fstype)."""
+        lines = [
+            f"36 35 0:{i + 1} / {path} rw,relatime - {fstype} src rw"
+            for i, (path, fstype) in enumerate(mounts)
+        ]
+        info = tmp_path / "mountinfo"
+        info.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        monkeypatch.setattr(skive.common, "_MOUNTINFO", str(info))
 
-        def no_run(cmd, *args, **kwargs):
-            raise AssertionError(f"no command may run, got {cmd}")
-
-        monkeypatch.setattr(Path, "is_mount", lambda self: True)
-        monkeypatch.setattr(subprocess, "run", no_run)
+    def test_network_share_passes_silently(self, monkeypatch, tmp_path, capsys):
+        """An nfs mount behind the path -> returns quietly."""
+        self._mountinfo(monkeypatch, tmp_path, ("/mnt/videos", "nfs"))
         skive.common.ensure_share("/mnt/videos")
         assert capsys.readouterr().err == ""
 
-    def test_local_directory_warns_and_passes(self, monkeypatch, tmp_path, capsys):
+    def test_mount_point_with_a_space_still_matches(self, monkeypatch, tmp_path, capsys):
+        """mountinfo escapes spaces as \\040 — an nfs mount there passes."""
+        share = tmp_path / "my music"
+        share.mkdir()
+        info = tmp_path / "mountinfo"
+        info.write_text(
+            f"36 35 0:1 / {tmp_path}/my\\040music rw - nfs src rw\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(skive.common, "_MOUNTINFO", str(info))
+        skive.common.ensure_share(str(share))
+        assert capsys.readouterr().err == ""
+
+    def test_bind_of_local_dir_warns_and_passes(self, monkeypatch, tmp_path, capsys):
+        """A bind of a /tmp-style dir is a mountpoint but tmpfs — the case
+        is_mount() passed silently, so the warn must fire here instead."""
+        self._mountinfo(monkeypatch, tmp_path, ("/tmp/videos", "tmpfs"))
+        skive.common.ensure_share("/tmp/videos")
+        assert "not a network share" in capsys.readouterr().err
+
+    def test_writing_command_refuses_local_bind(self, monkeypatch, tmp_path, capsys):
+        """require_share turns the local-bind warn into a failure naming
+        the opt-in — a stray MUSIC_MOUNT never quietly becomes the library."""
+        self._mountinfo(monkeypatch, tmp_path, ("/tmp/videos", "tmpfs"))
+        with pytest.raises(SystemExit) as exc:
+            skive.common.ensure_share("/tmp/videos", "MUSIC_MOUNT", require_share=True)
+        assert exc.value.code == 1
+        assert "SKIVE_ALLOW_LOCAL" in capsys.readouterr().err
+
+    def test_writing_command_refuses_local_directory(self, monkeypatch, tmp_path, capsys):
+        """An ordinary local dir fails the same way under require_share."""
+        share = tmp_path / "local-share"
+        share.mkdir()
+        with pytest.raises(SystemExit) as exc:
+            skive.common.ensure_share(str(share), require_share=True)
+        assert exc.value.code == 1
+
+    def test_allow_local_escape_warns_and_passes(self, monkeypatch, tmp_path, capsys):
+        """SKIVE_ALLOW_LOCAL=1 restores the dev-box warn-and-continue."""
+        self._mountinfo(monkeypatch, tmp_path, ("/tmp/videos", "tmpfs"))
+        monkeypatch.setenv("SKIVE_ALLOW_LOCAL", "1")
+        skive.common.ensure_share("/tmp/videos", require_share=True)
+        assert "not a network share" in capsys.readouterr().err
+
+    def test_local_directory_warns_and_passes(self, tmp_path, capsys):
         """Existing local directory -> one-line warning, no exit."""
         share = tmp_path / "local-share"
         share.mkdir()
-        monkeypatch.setattr(Path, "is_mount", lambda self: False)
         skive.common.ensure_share(str(share))
         assert "not a mountpoint" in capsys.readouterr().err
 
-    def test_symlink_to_mountpoint_passes(self, monkeypatch, tmp_path):
+    def test_symlink_to_share_resolves(self, monkeypatch, tmp_path):
         """A symlink pointing at the mounted share resolves to the
         mountpoint and passes (a link to the NAS share is as good)."""
         link = tmp_path / "vid-link"
         link.symlink_to("/mnt/videos")
-        monkeypatch.setattr(Path, "is_mount", lambda self: str(self) == "/mnt/videos")
+        self._mountinfo(monkeypatch, tmp_path, ("/mnt/videos", "nfs"))
         skive.common.ensure_share(str(link))
 
     def test_missing_path_errors(self, monkeypatch, tmp_path):

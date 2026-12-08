@@ -19,13 +19,17 @@ services:
       - VIDEOS_MOUNT=${VIDEOS_MOUNT:-/mnt/videos}
       - MUSIC_MOUNT=${MUSIC_MOUNT:-/mnt/music}
       - RIP_MINLENGTH=${RIP_MINLENGTH:-120}
+      # Writing commands refuse a local (non-share) mount target unless this
+      # is 1 — dev boxes that file into a local tree export it.
+      - SKIVE_ALLOW_LOCAL=${SKIVE_ALLOW_LOCAL:-}
       # Path.home() and makemkvcon both follow HOME; the named volume below
       # keeps ~/.MakeMKV/settings.conf across restarts.
       - HOME=/var/skive-home
     volumes:
       # Shares land at the same path inside the box as on the host: operator
-      # and skive agree on one path per share. Local-dir targets on a dev
-      # box produce skive's local-share warn — expected.
+      # and skive agree on one path per share. A local-dir target now needs
+      # SKIVE_ALLOW_LOCAL=1 — writing commands refuse it (a stray MUSIC_MOUNT
+      # once quietly filed a day's rips into /tmp).
       - type: bind
         source: ${VIDEOS_MOUNT:-/mnt/videos}
         target: ${VIDEOS_MOUNT:-/mnt/videos}

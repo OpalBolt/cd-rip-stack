@@ -834,7 +834,7 @@ def file_music(args, run=None) -> None:
         run: ffmpeg runner seam for tests (default: the real subprocess)
     """
     music_mnt = os.environ.get("MUSIC_MOUNT", "/mnt/music")
-    ensure_share(music_mnt, "MUSIC_MOUNT")
+    ensure_share(music_mnt, "MUSIC_MOUNT", require_share=True)
 
     sources = [args.source] if getattr(args, "source", None) else list(SOURCES)
     rip_dir = Path(music_mnt) / "rip"

@@ -330,7 +330,7 @@ def sync_sd(args) -> None:
             log.name = Path(card).name
 
         # Only check the share once a card is in hand.
-        ensure_share(mnt, "MUSIC_MOUNT")
+        ensure_share(mnt, "MUSIC_MOUNT", require_share=True)
         if not src.is_dir():
             ui.fail(f"no library at {src} (run tag first)")
             sys.exit(1)

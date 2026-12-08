@@ -1555,11 +1555,10 @@ def _title_dir_of(path: str) -> str:
 def run_transcode(args) -> int:
     common.set_verbosity(getattr(args, "verbose", 0))
     vid = os.environ.get("VIDEOS_MOUNT", "/mnt/videos")
-    if not os.path.isdir(vid):
-        ui.fail(
-            f"{vid} is not reachable. The videos share isn't "
-            f"mounted -- mount it at {vid} (see README: setup), or set VIDEOS_MOUNT."
-        )
+    try:
+        # the gate exits with its own message; run_transcode speaks codes
+        common.ensure_share(vid, "VIDEOS_MOUNT", require_share=True)
+    except SystemExit:
         return 1
     keep = args.keep
     retry = args.retry

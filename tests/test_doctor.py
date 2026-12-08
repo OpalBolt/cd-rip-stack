@@ -1,7 +1,5 @@
 """skive doctor — the green table: every check's status and the exit code."""
 
-from pathlib import Path
-
 from skive import doctor
 
 # one DRV: line per drive makemkvcon sees (empty-drive rows count too)
@@ -51,7 +49,14 @@ def green_env(tmp_path, monkeypatch):
     (tmp_path / "sr0").touch()
     for env, default in (("VIDEOS_MOUNT", "videos"), ("MUSIC_MOUNT", "music")):
         monkeypatch.setenv(env, str(tmp_path / default))
-    monkeypatch.setattr(Path, "is_mount", lambda self: True)
+    # both shares faked at the mountinfo seam share_status reads
+    info = tmp_path / "mountinfo"
+    info.write_text(
+        f"36 35 0:1 / {tmp_path}/videos rw - nfs srv:/export/videos rw\n"
+        f"37 35 0:2 / {tmp_path}/music rw - nfs srv:/export/music rw\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("skive.common._MOUNTINFO", str(info))
     monkeypatch.setenv("MAKEMKV_KEY", "T_test")
     dump = tmp_path / "dump.txt"
     dump.write_text(REPLAY)
