@@ -104,7 +104,7 @@ Bonus features staged `<Movie (Year)> - Extra NN[.pN].mkv`; filed under `extras/
 _Avoid_: bonus, featurette, special
 
 **Extras marker**:
-The validation.json `extras` key (`include`, `quality`) that decides a movie's extras at transcode. An accepted movie table with extra rows both rips them and marks them (ADR 0015) — unmarked extras reach staging only from legacy rips. Unmarked (`include: false`) they never encode: the source is disposed with the main (deleted, or `-k` parks it). Marked, they encode at `quality` — `superfast` (default) or `full` (the main's preset); a hand edit after `scripts/backlog-mark.py` marks older rips. `scripts/sync-marks.py` propagates the library copy's marker to rip and lossless.
+The validation.json `extras` key (`include`, `quality`) that decides a movie's extras at transcode. An accepted movie table with extra rows both rips them and marks them (ADR 0015) — unmarked extras reach staging only from legacy rips. Unmarked (`include: false`) they never encode: the source is disposed with the main (deleted, or `-k` parks it). Marked, they encode at `quality` — `superfast` (default) or `full` (the main's preset); a hand edit of the validation file marks older rips.
 _Avoid_: extras flag, keep flag
 
 **Session cap**:
@@ -166,10 +166,14 @@ _Avoid_: rip-DONE, done folder
 Quarantine for lossless sources whose transcode or subtitle pass failed: `issues/<type>/<Name (Year)>/` — the source plus that run's `rip.jsonl`/raw log lines, contained together. `transcode.py --retry` re-runs items from here. Nothing in the pipeline deletes a source until its sidecars are verified — a failed file waits here for retry, never in `lossless/` (which is verified-and-pending-purge).
 _Avoid_: failed folder, retry queue
 
+**One-off**:
+A hand-run repair for library data from before its rule existed, or for one incident's damage. Never part of running the pipeline.
+_Avoid_: backfill script, repair script, utility
+
 ### Validation
 
 **Validation file**:
-`validation.json`, born in the title folder at rip: TMDB id/type/runtime, volume label, per-title durations and check results, plus the chosen main and part-set record. A TV show holds one document per show — every season with its episodes (the current actuals) and its disc index (volume label, run, the episodes each rip run staged). Travels staging → transcode → library (TV: into each Season folder beside the encodes); transcode appends its encode results to it. Pre-feature rips get theirs reconstructed by `scripts/backfill_validation.py` (dry-run default, `--apply` writes). An album holds a `kind: "album"` document: music source, release identity (MusicBrainz id or Bandcamp URL), per-track file/duration/format, and a disc index (run, drive offset, per-track AccurateRip status, confidence and CRC32 for `cd`). A CD rip's record is born complete in `rip/cd/<album>/` — cyanrip's report names the release, every track, and each checksum; downloads get theirs at filing. The filing step stamps each disc's filing facts, rebuilds the track list from the filed files, and carries the document into the library album folder together with cyanrip's `.log`/`.cue`. AccurateRip results are proof, never a gate: a disc missing from the database still rips and exits clean, with its not*found tracks named in the run log. Pre-feature albums get a `reconstructed` one (source `unknown`, no AccurateRip).
+`validation.json`, born in the title folder at rip: TMDB id/type/runtime, volume label, per-title durations and check results, plus the chosen main and part-set record. A TV show holds one document per show — every season with its episodes (the current actuals) and its disc index (volume label, run, the episodes each rip run staged). Travels staging → transcode → library (TV: into each Season folder beside the encodes); transcode appends its encode results to it. An album holds a `kind: "album"` document: music source, release identity (MusicBrainz id or Bandcamp URL), per-track file/duration/format, and a disc index (run, drive offset, per-track AccurateRip status, confidence and CRC32 for `cd`). A CD rip's record is born complete in `rip/cd/<album>/` — cyanrip's report names the release, every track, and each checksum; downloads get theirs at filing. The filing step stamps each disc's filing facts, rebuilds the track list from the filed files, and carries the document into the library album folder together with cyanrip's `.log`/`.cue`. AccurateRip results are proof, never a gate: a disc missing from the database still rips and exits clean, with its not*found tracks named in the run log. Pre-feature albums get a `reconstructed` one (source `unknown`, no AccurateRip).
 \_Avoid*: manifest, metadata file, verification.json
 
 **Candidate main**:
@@ -248,7 +252,7 @@ A kept bitmap track whose OCR yields zero cues — every image dropped as unread
 _Avoid_: empty track, blank track
 
 **Subtitle pass**:
-Extraction + OCR + naming that turns a main feature's or TV episode's tracks into sidecars. Runs inline at transcode for new rips; a one-off backfill covers the existing library.
+Extraction + OCR + naming that turns a main feature's or TV episode's tracks into sidecars. Runs inline at transcode.
 _Avoid_: subtitle extraction, sub rip
 
 ### Logging

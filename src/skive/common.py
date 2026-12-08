@@ -31,8 +31,7 @@ def set_verbosity(level: int) -> None:
 # becomes a clean exception path (child signalled, then killed after a grace
 # window, partial deleted, run log says interrupted, exit 130); a second SIGINT
 # restores the default disposition and re-raises, so the process dies at once
-# with no cleanup and no traceback. windows/transcode.py carries its own copy
-# (standalone file, Windows kill semantics).
+# with no cleanup and no traceback.
 
 # Seconds a signalled child gets to exit before it is killed.
 INTERRUPT_GRACE_S = 5
@@ -108,8 +107,8 @@ def sanitize(title: str) -> str:
 
     ':' and friends are legal on Linux, but SMB surfaces them as 8.3 short
     names (P3TGB9~G.MKV) that transcode then skips as junk. '/' becomes '-'
-    because it is a path separator on every OS. windows/transcode.py's copy
-    DELETES '/' instead of mapping it — benign, because skive mints every
+    because it is a path separator on every OS. DELETING '/' instead of
+    mapping it — benign, because skive mints every
     staged name first, so a '/' already arrived as '-' before transcode ever
     parses one; the two never disagree about a name on disk.
     """

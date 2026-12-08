@@ -58,7 +58,7 @@ Inside a `./skive` shell, `env | grep VAR` shows what skive sees.
 
 Two names the code reads that are never operator config: `MAKEMKV_INFO`
 overrides the makemkv info binary (test seam — also how scan dumps replay,
-below); `VIDEOS` is a default in the legacy `scripts/backfill.py` only.
+below); `VIDEOS` names the video share root in the one-off scripts.
 
 ## Share mounts
 
