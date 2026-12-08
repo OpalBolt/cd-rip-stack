@@ -157,6 +157,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="music source to file (default: cd, other, bandcamp)",
     )
+    file_music_parser.add_argument(
+        "-f",
+        "--force",
+        action="store_true",
+        help="file albums even when the MusicBrainz lookup fails (unproven home)",
+    )
     file_music_parser.set_defaults(func=cmd_file_music)
 
     sync_sd_parser = subparsers.add_parser("sync-sd", help="sync music library to SD card")
