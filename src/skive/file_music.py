@@ -224,7 +224,7 @@ def _mb_release_id(meta: dict[str, str | None]) -> str | None:
     return None
 
 
-def mb_release_types(release_id: str, timeout: int = 10) -> dict | None:
+def mb_release_types(release_id: str, timeout: int = 30) -> dict | None:
     """The release's release-group types (primary + secondary) and the
     group's id, from one ws/2 query keyed by the exact ID the tags carry
     — never autotag guessing. Up to _MB_RETRIES attempts, _MB_PAUSE

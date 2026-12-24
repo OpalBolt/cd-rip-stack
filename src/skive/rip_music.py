@@ -898,7 +898,7 @@ def require_online() -> None:
     """Probe MusicBrainz; exit if offline."""
     request = urllib.request.Request("https://musicbrainz.org/", method="HEAD")
     try:
-        with urllib.request.urlopen(request, timeout=5):
+        with urllib.request.urlopen(request, timeout=30):
             pass
     except urllib.error.HTTPError as e:
         e.close()

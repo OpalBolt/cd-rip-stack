@@ -206,7 +206,7 @@ def test_cyanrip_run_failure_replays_captured(capsys, monkeypatch):
 
 
 def test_require_online_uses_stdlib_head_probe():
-    """Test MusicBrainz connectivity uses urllib with a five-second timeout."""
+    """Test MusicBrainz connectivity uses urllib with a 30-second timeout."""
     response = MagicMock()
 
     with patch("urllib.request.urlopen", return_value=response) as mock_urlopen:
@@ -215,7 +215,7 @@ def test_require_online_uses_stdlib_head_probe():
     request = mock_urlopen.call_args.args[0]
     assert request.full_url == "https://musicbrainz.org/"
     assert request.get_method() == "HEAD"
-    assert mock_urlopen.call_args.kwargs["timeout"] == 5
+    assert mock_urlopen.call_args.kwargs["timeout"] == 30
 
 
 def test_require_online_accepts_http_error_response():

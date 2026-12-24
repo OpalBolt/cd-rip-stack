@@ -7,6 +7,10 @@ dated heading.
 
 ## Unreleased
 
+- fix(music): MusicBrainz HTTP timeouts rise to 30 s — the online probe
+  (was 5 s), the discid lookup and the release-type lookup (were 10 s) —
+  so a slow link grades a rip instead of killing it at the preamble or
+  silently blanking the audit column
 - the retired one-off scripts (`scripts/backfill*.py`, `sync-marks.py`,
   `backlog-mark.py` and friends) are deleted — they live on in git history
   if ever needed again

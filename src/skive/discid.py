@@ -63,7 +63,7 @@ def discid_from_text(text: str) -> str | None:
     return None
 
 
-def discid_info(discid: str, timeout: int = 10) -> dict | None:
+def discid_info(discid: str, timeout: int = 30) -> dict | None:
     """The ws/2 discid lookup (with recordings, so release tracks carry
     durations) as parsed JSON. None on any failure — a failed resolve is
     the caller's blank audit column, never an error."""
