@@ -37,4 +37,7 @@ parts:
 **Rejected:** per-caller clients with per-caller policies (that is the
 problem, not a solution); retrying the probe (changes its meaning);
 reporting exhaustion as a MusicBrainz miss (confuses a service outage with
-a disc the server cannot identify).
+a disc the server cannot identify). cyanrip's own internal MusicBrainz
+query is outside the door — it is a C process's HTTP, not skive's — so when
+it aborts on a 5xx at disc identification, skive re-runs the cyanrip
+invocation with the door's pacing (`ATTEMPTS`/`GAPS`, shared).

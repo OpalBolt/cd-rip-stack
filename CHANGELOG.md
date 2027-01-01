@@ -11,7 +11,10 @@ dated heading.
   (`User-Agent: skive/<version> (<contact>)` — `MB_CONTACT_EMAIL`, else the
   repo URL; ADR 0029): ws/2 lookups retry load-shaped failures (5xx,
   network errors) at 5/15/30 s with a visible warn line per retry, 4xx fails
-  fast, exhaustion keeps the no-lookup outcome; the online probe and the
+  fast, exhaustion keeps the no-lookup outcome; cyanrip's own internal
+  MusicBrainz query aborts on a 5xx at disc identification too, and skive
+  re-runs the invocation at the same pacing (warn line per retry); the
+  online probe and the
   Cover Art Archive fetch stay single-shot, both now identified too. doctor
   reports the contact in use in its environment table (warn when
   `MB_CONTACT_EMAIL` is unset and the repo URL stands in).
