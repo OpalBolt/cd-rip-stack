@@ -22,7 +22,6 @@ album in staging for a retrying run, `-f/--force` filing it unproven. Singles ke
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -31,7 +30,6 @@ import sys
 import tempfile
 import time
 import traceback
-import urllib.error
 import urllib.request
 import zipfile
 from collections.abc import Callable
@@ -43,7 +41,7 @@ from mutagen import File as mutagen_file
 from mutagen.id3 import TXXX
 from mutagen.mp4 import MP4FreeForm
 
-from skive import ui
+from skive import musicbrainz, ui
 from skive.common import RipLog, ensure_share, sanitize
 from skive.validation import (
     VALIDATION_FILENAME,
@@ -68,13 +66,6 @@ AUDIO_EXTENSIONS = frozenset(
     }
 )
 IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png"})
-
-# MusicBrainz throttles anonymous clients; identify skive with a contact.
-_MB_UA = "skive (https://github.com/OpalBolt/cd-rip-stack)"
-# One lookup tries this many times, pausing between: the 503 "server
-# busy" MusicBrainz serves under load is usually gone by the next try.
-_MB_RETRIES = 3
-_MB_PAUSE = 1.1
 
 # Tests replace this callable; tiny non-audio files stand in for tracks.
 reader = mutagen_file
@@ -227,32 +218,19 @@ def _mb_release_id(meta: dict[str, str | None]) -> str | None:
 def mb_release_types(release_id: str, timeout: int = 10) -> dict | None:
     """The release's release-group types (primary + secondary) and the
     group's id, from one ws/2 query keyed by the exact ID the tags carry
-    — never autotag guessing. Up to _MB_RETRIES attempts, _MB_PAUSE
-    apart; None on any failure — offline or unknown is then the
-    filing gate's call, not a silent default-path file."""
+    — never autotag guessing. None on any failure — offline or unknown is
+    then the filing gate's call, not a silent default-path file."""
     url = f"https://musicbrainz.org/ws/2/release/{release_id}?inc=release-groups&fmt=json"
-    for attempt in range(_MB_RETRIES):
-        if attempt:
-            time.sleep(_MB_PAUSE)
-        request = urllib.request.Request(url, headers={"User-Agent": _MB_UA})
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                doc = json.load(response)
-            group = doc.get("release-group") if isinstance(doc, dict) else None
-            types = group if isinstance(group, dict) else {}
-            return {
-                "primary": types.get("primary-type"),
-                "secondary": set(types.get("secondary-types") or []),
-                "group": types.get("id"),
-            }
-        except urllib.error.HTTPError as err:
-            # 4xx is the query's fault, not load — retrying cannot fix it.
-            if 400 <= err.code < 500:
-                return None
-            continue
-        except Exception:  # noqa: BLE001, S112 — urllib/JSON/OS failure resolves to None, never fatal
-            continue
-    return None
+    doc = musicbrainz.get_json(url, timeout=timeout)
+    if not isinstance(doc, dict):
+        return None
+    group = doc.get("release-group")
+    types = group if isinstance(group, dict) else {}
+    return {
+        "primary": types.get("primary-type"),
+        "secondary": set(types.get("secondary-types") or []),
+        "group": types.get("id"),
+    }
 
 
 def _wants_comp_home(meta: dict[str, str | None]) -> bool:
@@ -597,7 +575,8 @@ def _embedded_cover(folder: Path) -> bool:
 
 def _fetch(url: str, timeout: int) -> bytes | None:
     """One GET, identified as skive; None on any urllib/OS failure."""
-    request = urllib.request.Request(url, headers={"User-Agent": _MB_UA})
+    # spill: UA retired into the shared MB door; CAA fetch stays single-shot
+    request = urllib.request.Request(url, headers={"User-Agent": musicbrainz.user_agent()})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.read()

@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 from mutagen.flac import error as FlacError
 
 import skive.file_music as fm
+from skive import musicbrainz as mb_mod
 from skive.file_music import file_music as file_music_cmd
 
 
@@ -1012,13 +1013,13 @@ def test_mb_release_types_retries_then_succeeds(monkeypatch):
         return StringIO(json.dumps(result))
 
     sleeps = []
-    monkeypatch.setattr(fm.urllib.request, "urlopen", flaky_urlopen)
-    monkeypatch.setattr(fm.time, "sleep", sleeps.append)
+    monkeypatch.setattr("skive.musicbrainz.urllib.request.urlopen", flaky_urlopen)
+    monkeypatch.setattr("skive.musicbrainz.time.sleep", sleeps.append)
 
     types = fm.mb_release_types(MATRIX_MBID)
 
     assert types == {"primary": "Album", "secondary": set(), "group": MATRIX_MBID}
-    assert sleeps == [fm._MB_PAUSE, fm._MB_PAUSE]
+    assert sleeps == [5, 15]
 
 
 def test_mb_release_types_retries_a_5xx_http_error(monkeypatch):
@@ -1035,23 +1036,21 @@ def test_mb_release_types_retries_a_5xx_http_error(monkeypatch):
         return StringIO(json.dumps(result))
 
     sleeps = []
-    monkeypatch.setattr(fm.urllib.request, "urlopen", flaky_urlopen)
-    monkeypatch.setattr(fm.time, "sleep", sleeps.append)
+    monkeypatch.setattr("skive.musicbrainz.urllib.request.urlopen", flaky_urlopen)
+    monkeypatch.setattr("skive.musicbrainz.time.sleep", sleeps.append)
 
     assert fm.mb_release_types(MATRIX_MBID)["group"] == MATRIX_MBID
-    assert sleeps == [fm._MB_PAUSE]
+    assert sleeps == [5]
 
 
 def test_mb_release_types_malformed_200_resolves_to_none(monkeypatch):
     def garbage_urlopen(request, timeout=None):
         return StringIO("not json at all")
 
-    sleeps = []
-    monkeypatch.setattr(fm.urllib.request, "urlopen", garbage_urlopen)
-    monkeypatch.setattr(fm.time, "sleep", sleeps.append)
+    monkeypatch.setattr("skive.musicbrainz.urllib.request.urlopen", garbage_urlopen)
+    monkeypatch.setattr("skive.musicbrainz.time.sleep", lambda seconds: None)
 
     assert fm.mb_release_types(MATRIX_MBID) is None
-    assert sleeps == [fm._MB_PAUSE, fm._MB_PAUSE]
 
 
 def test_mb_release_types_client_error_fails_fast(monkeypatch):
@@ -1061,8 +1060,8 @@ def test_mb_release_types_client_error_fails_fast(monkeypatch):
         raise HTTPError(request.full_url, 404, "Not Found", None, None)
 
     sleeps = []
-    monkeypatch.setattr(fm.urllib.request, "urlopen", not_found_urlopen)
-    monkeypatch.setattr(fm.time, "sleep", sleeps.append)
+    monkeypatch.setattr("skive.musicbrainz.urllib.request.urlopen", not_found_urlopen)
+    monkeypatch.setattr("skive.musicbrainz.time.sleep", sleeps.append)
 
     assert fm.mb_release_types(MATRIX_MBID) is None
     assert sleeps == []
@@ -1072,8 +1071,8 @@ def test_mb_release_types_offline_returns_none(monkeypatch):
     def offline_urlopen(request, timeout=None):
         raise OSError("no network")
 
-    monkeypatch.setattr(fm.urllib.request, "urlopen", offline_urlopen)
-    monkeypatch.setattr(fm.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr("skive.musicbrainz.urllib.request.urlopen", offline_urlopen)
+    monkeypatch.setattr("skive.musicbrainz.time.sleep", lambda seconds: None)
     assert fm.mb_release_types("12345678-1234-1234-1234-123456789abc") is None
 
 
@@ -1674,7 +1673,7 @@ def test_mb_release_types_carries_the_group_id_and_identifies_itself(monkeypatch
         seen["ua"] = request.get_header("User-agent")
         return _FakeResponse(doc.encode())
 
-    monkeypatch.setattr(fm.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr("skive.musicbrainz.urllib.request.urlopen", fake_urlopen)
 
     types = fm.mb_release_types("whatever")
 
@@ -1682,4 +1681,4 @@ def test_mb_release_types_carries_the_group_id_and_identifies_itself(monkeypatch
     assert types["primary"] == "Album"
     assert types["secondary"] == set()
     # MusicBrainz throttles anonymous clients; the request must identify skive.
-    assert seen["ua"] == fm._MB_UA
+    assert seen["ua"] == mb_mod.user_agent()

@@ -90,7 +90,7 @@ def test_discid_info_hits_the_ws2_endpoint(monkeypatch):
         seen["url"] = request.full_url
         return FakeResponse()
 
-    monkeypatch.setattr("skive.discid.urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("skive.musicbrainz.urllib.request.urlopen", fake_urlopen)
     info = None
     from skive import discid as discid_module
 
@@ -103,7 +103,8 @@ def test_discid_info_hits_the_ws2_endpoint(monkeypatch):
     def boom(request, timeout=None):
         raise urllib.error.URLError("down")
 
-    monkeypatch.setattr("skive.discid.urllib.request.urlopen", boom)
+    monkeypatch.setattr("skive.musicbrainz.urllib.request.urlopen", boom)
+    monkeypatch.setattr("skive.musicbrainz.time.sleep", lambda seconds: None)
     assert discid_module.discid_info("AbCdEf123456") is None
 
 
