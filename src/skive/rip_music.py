@@ -22,6 +22,7 @@ from skive.cyanrip_log import (
     parse_track_durations,
 )
 from skive.discid import track_lengths
+from skive.musicbrainz import user_agent
 from skive.scan import sniff_disc
 from skive.selection import (
     INTERRUPT,
@@ -896,7 +897,9 @@ def _metaflac_tag(flac: Path, tag: str) -> str:
 
 def require_online() -> None:
     """Probe MusicBrainz; exit if offline."""
-    request = urllib.request.Request("https://musicbrainz.org/", method="HEAD")
+    request = urllib.request.Request(
+        "https://musicbrainz.org/", method="HEAD", headers={"User-Agent": user_agent()}
+    )
     try:
         with urllib.request.urlopen(request, timeout=5):
             pass

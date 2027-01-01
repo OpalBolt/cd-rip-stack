@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
-from skive import common
+from skive import common, musicbrainz
 from skive.rip_music import (
     _cyanrip_run,
     _metaflac_tag,
@@ -215,6 +215,7 @@ def test_require_online_uses_stdlib_head_probe():
     request = mock_urlopen.call_args.args[0]
     assert request.full_url == "https://musicbrainz.org/"
     assert request.get_method() == "HEAD"
+    assert request.headers["User-agent"] == musicbrainz.user_agent()
     assert mock_urlopen.call_args.kwargs["timeout"] == 5
 
 

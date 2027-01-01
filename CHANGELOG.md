@@ -7,6 +7,14 @@ dated heading.
 
 ## Unreleased
 
+- feat(music): MusicBrainz traffic goes through one identified door
+  (`User-Agent: skive/<version> (<contact>)` — `MB_CONTACT_EMAIL`, else the
+  repo URL; ADR 0029): ws/2 lookups retry load-shaped failures (5xx,
+  network errors) at 5/15/30 s with a visible warn line per retry, 4xx fails
+  fast, exhaustion keeps the no-lookup outcome; the online probe and the
+  Cover Art Archive fetch stay single-shot, both now identified too. doctor
+  reports the contact in use in its environment table (warn when
+  `MB_CONTACT_EMAIL` is unset and the repo URL stands in).
 - the retired one-off scripts (`scripts/backfill*.py`, `sync-marks.py`,
   `backlog-mark.py` and friends) are deleted — they live on in git history
   if ever needed again
