@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
-from skive import common
+from skive import common, musicbrainz
 from skive.rip_music import (
     _cyanrip_run,
     _metaflac_tag,
@@ -215,6 +215,7 @@ def test_require_online_uses_stdlib_head_probe():
     request = mock_urlopen.call_args.args[0]
     assert request.full_url == "https://musicbrainz.org/"
     assert request.get_method() == "HEAD"
+    assert request.headers["User-agent"] == musicbrainz.user_agent()
     assert mock_urlopen.call_args.kwargs["timeout"] == 5
 
 
@@ -2480,3 +2481,99 @@ def test_n_flag_behaves_like_z_no_resolve_no_table(capsys):
     assert code == 0
     assert not mock_table.called
     assert mock_run.called
+
+
+# -- cyanrip's own MusicBrainz 5xx abort re-runs the invocation (ADR 0029) ------
+
+ABORT_503 = "cyanrip: MusicBrainz query failed: 503\n"
+
+
+def _rip_flow(args, runs):
+    """rip_music with _cyanrip_run scripted; returns the sleep gaps used."""
+    with (
+        patch("skive.rip_music.ensure_share"),
+        patch("skive.rip_music.require_online"),
+        patch("skive.rip_music._toc_prepass", return_value=(None, "")),
+        patch("skive.rip_music._cyanrip_run", side_effect=runs),
+        patch("skive.rip_music._newest_flac_album", return_value=("Album", "Album")),
+        patch("skive.rip_music.time.sleep") as mock_sleep,
+    ):
+        with pytest.raises(SystemExit) as exc:
+            rip_music(args)
+    return exc.value.code, [c.args[0] for c in mock_sleep.call_args_list]
+
+
+def test_main_pass_503_abort_retries_then_succeeds(capsys):
+    """A cyanrip 5xx abort re-runs the same command at the door's gaps; the
+    abort is identification-stage, so a bare re-run is safe."""
+    runs = [(1, ABORT_503), (1, ABORT_503), (0, "")]
+    code, sleeps = _rip_flow(FakeArgs(offset="6", cyanrip_flags=["-N"]), runs)
+    assert code == 0
+    assert sleeps == [5, 15]
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert "cyanrip musicbrainz 503 — retry 1/4 in 5 s" in text
+    assert "cyanrip musicbrainz 503 — retry 2/4 in 15 s" in text
+
+
+def test_main_pass_503_exhaustion_fails_like_today(capsys):
+    """Four 503 aborts exhaust the pacing and the run fails exactly as an
+    unhandled abort does today."""
+    runs = [(1, ABORT_503)] * 4
+    code, sleeps = _rip_flow(FakeArgs(offset="6", cyanrip_flags=["-N"]), runs)
+    assert code == 1
+    assert sleeps == [5, 15, 30]
+    text = capsys.readouterr()
+    text = text.out + text.err
+    assert "cyanrip musicbrainz 503 — retry 3/4 in 30 s" in text
+    assert "retry 4/4" not in text
+
+
+def test_main_pass_4xx_and_miss_fail_fast(capsys):
+    """A 4xx abort and a MusicBrainz miss never match the 5xx abort: no
+    retry, no sleep, today's path."""
+    runs = [(1, "MusicBrainz query failed: 401\n")]
+    code, sleeps = _rip_flow(FakeArgs(offset="6", cyanrip_flags=["-N"]), runs)
+    assert code == 1
+    assert sleeps == []
+    text = capsys.readouterr()
+    assert "retry" not in text.out + text.err
+
+
+_PREPASS_INFO = "Track 1 info:\n  Properties:\n    Duration:    00:02:15.120\n"
+
+
+def test_toc_prepass_503_abort_retries_then_parses(capsys):
+    """The -I pre-pass rides the same pacing: 503 aborts retry, and the
+    successful attempt's stdout yields durations."""
+    results = [
+        Mock(returncode=1, stdout=ABORT_503),
+        Mock(returncode=0, stdout=_PREPASS_INFO),
+    ]
+    with (
+        patch("skive.rip_music.subprocess.run", side_effect=results),
+        patch("skive.rip_music.time.sleep") as mock_sleep,
+    ):
+        durations, text = _toc_prepass("6", [], None)
+    assert durations == {1: 135.12}
+    assert text == _PREPASS_INFO
+    assert [c.args[0] for c in mock_sleep.call_args_list] == [5]
+    out = capsys.readouterr()
+    assert "cyanrip musicbrainz 503 — retry 1/4 in 5 s" in out.out + out.err
+
+
+def test_toc_prepass_exhaustion_and_4xx_unmoved():
+    """Exhaustion still returns (None, stdout); a 4xx abort never sleeps."""
+    results = [Mock(returncode=1, stdout=ABORT_503)] * 4
+    with (
+        patch("skive.rip_music.subprocess.run", side_effect=results),
+        patch("skive.rip_music.time.sleep") as mock_sleep,
+    ):
+        assert _toc_prepass("6", [], None) == (None, ABORT_503)
+    assert [c.args[0] for c in mock_sleep.call_args_list] == [5, 15, 30]
+    with (
+        patch("skive.rip_music.subprocess.run", return_value=Mock(returncode=1, stdout="401 bad")),
+        patch("skive.rip_music.time.sleep") as mock_sleep,
+    ):
+        assert _toc_prepass("6", [], None) == (None, "401 bad")
+    assert mock_sleep.call_args_list == []

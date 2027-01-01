@@ -10,9 +10,9 @@ None — the caller shows the table with a blank audit column, never blocks.
 
 import base64
 import hashlib
-import json
 import re
-import urllib.request
+
+from skive import musicbrainz
 
 _TOC_PARAM = re.compile(r"[?&]toc=(\d+(?:\+\d+)+)")
 _ID_PARAM = re.compile(r"[?&]id=([^&\s]+)")
@@ -68,12 +68,7 @@ def discid_info(discid: str, timeout: int = 10) -> dict | None:
     durations) as parsed JSON. None on any failure — a failed resolve is
     the caller's blank audit column, never an error."""
     url = f"https://musicbrainz.org/ws/2/discid/{discid}?fmt=json&inc=recordings"
-    request = urllib.request.Request(url, headers={"User-Agent": "skive"})
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.load(response)
-    except Exception:  # noqa: BLE001 — urllib/JSON/OS failure resolves to None, never fatal
-        return None
+    return musicbrainz.get_json(url, timeout=timeout)
 
 
 def release_track_lengths(info: dict, track_count: int | None = None) -> dict[int, int] | None:

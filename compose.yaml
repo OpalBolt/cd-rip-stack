@@ -19,6 +19,7 @@ services:
       - VIDEOS_MOUNT=${VIDEOS_MOUNT:-/mnt/videos}
       - MUSIC_MOUNT=${MUSIC_MOUNT:-/mnt/music}
       - RIP_MINLENGTH=${RIP_MINLENGTH:-120}
+      - MB_CONTACT_EMAIL=${MB_CONTACT_EMAIL:-}
       # Writing commands refuse a local (non-share) mount target unless this
       # is 1 — dev boxes that file into a local tree export it.
       - SKIVE_ALLOW_LOCAL=${SKIVE_ALLOW_LOCAL:-}

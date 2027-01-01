@@ -1,12 +1,13 @@
 """skive doctor — the green table: the box's readiness.
 
-Eight read-only checks, one table, one result line: optical device nodes,
+Nine read-only checks, one table, one result line: optical device nodes,
 makemkvcon drive enumeration (through scan's MAKEMKV_INFO replay seam),
 the two share roots (common.share_status), the MakeMKV key, the TMDB key
 (validated against the API's validate-key endpoint — a bad key fails, an
-unreachable API only warns), tesseract's languages, and VA-API encode
-entrypoints (informational — VCN hardware has them, CPU-only boxes do
-not). A drive-less box never rips, so the drive, enumeration, and key
+unreachable API only warns), the MusicBrainz contact
+(MB_CONTACT_EMAIL, or the repo-URL fallback the User-Agent sends),
+tesseract's languages, and VA-API encode entrypoints (informational —
+VCN hardware has them, CPU-only boxes do not). A drive-less box never rips, so the drive, enumeration, and key
 checks report a skip there instead of failing. Doctor fixes nothing.
 Exit 1 only when a prerequisite is missing; a warn (local share, missing
 vainfo, offline TMDB) never fails the run.
@@ -19,6 +20,7 @@ from pathlib import Path
 
 from skive import ui
 from skive.common import share_status
+from skive.musicbrainz import user_agent
 from skive.scan import _info
 from skive.tmdb import validate_key
 
@@ -103,6 +105,18 @@ def check_vainfo(run=subprocess.run) -> tuple[str, str]:
     return "warn", "no VA-API encode entrypoints — software encode only (CPU box)"
 
 
+def check_mb_contact() -> tuple[str, str]:
+    """The MusicBrainz contact the User-Agent sends: MB_CONTACT_EMAIL, or the
+    repo-URL fallback. A warn, not a fail — the fallback is valid citizenship,
+    a personal contact is simply better under throttling."""
+    if os.environ.get("MB_CONTACT_EMAIL"):
+        return "ok", f"MB_CONTACT_EMAIL set — User-Agent: {user_agent()}"
+    return "warn", (
+        f"MB_CONTACT_EMAIL unset — User-Agent falls back to the repo URL: {user_agent()}; "
+        "set MB_CONTACT_EMAIL for better rate-limit standing"
+    )
+
+
 def _render(rows: list[tuple[str, str, str]]) -> None:
     """One table on a TTY; piped, one plain event line per row (the
     event-line rule: no box characters)."""
@@ -138,6 +152,7 @@ def run_doctor(dev: str = "/dev", run=subprocess.run, settings: Path | None = No
         ),
         ("tesseract langs", *check_tesseract(run)),
         ("vaapi encode", *check_vainfo(run)),
+        ("musicbrainz contact", *check_mb_contact()),
         # every rip's metadata pick and every validation walk need TMDB, so
         # the key is checked on every box — not only drive-ful ones
         ("tmdb key", *validate_key()),

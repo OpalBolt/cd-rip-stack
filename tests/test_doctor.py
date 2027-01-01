@@ -172,3 +172,19 @@ def test_piped_render_is_plain_tagged_lines(tmp_path, monkeypatch, capsys):
     assert "│" not in err and "╭" not in err
     assert "warn  optical devices:" in err  # drive-less: warn rows, not fail
     assert "warn  vaapi encode:" in err
+
+
+def test_mb_contact_set_is_ok(monkeypatch):
+    """A set MB_CONTACT_EMAIL is the contact the User-Agent sends — ok."""
+    monkeypatch.setenv("MB_CONTACT_EMAIL", "ops@example.com")
+    kind, detail = doctor.check_mb_contact()
+    assert kind == "ok"
+    assert "ops@example.com" in detail
+
+
+def test_mb_contact_unset_warns_with_fallback(monkeypatch):
+    """Unset, the repo-URL fallback stands in — warn, never a fail."""
+    monkeypatch.delenv("MB_CONTACT_EMAIL", raising=False)
+    kind, detail = doctor.check_mb_contact()
+    assert kind == "warn"
+    assert "MB_CONTACT_EMAIL" in detail

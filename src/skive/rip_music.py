@@ -22,6 +22,7 @@ from skive.cyanrip_log import (
     parse_track_durations,
 )
 from skive.discid import track_lengths
+from skive.musicbrainz import ATTEMPTS, GAPS, user_agent
 from skive.scan import sniff_disc
 from skive.selection import (
     INTERRUPT,
@@ -187,6 +188,7 @@ def rip_music(args) -> None:
             if miss is not None:
                 rc = 1
             else:
+                mb_attempt = 0
                 while True:
                     stalled_before = set(header.get("_stalled", []))
                     pass_t0 = time.time()
@@ -200,6 +202,15 @@ def rip_music(args) -> None:
                     if continuation:
                         _purge_pass_stubs(rip_dir, pass_t0)
                         pass_flags = continuation
+                        continue
+                    # A cyanrip 5xx abort is identification-stage — zero tracks
+                    # ripped, no state to reconcile — so a bare re-run with the
+                    # same flags is always safe. A miss or stall prints different
+                    # text and never matches.
+                    status = _mb_shed(cap_text) if rc != 0 else None
+                    if status is not None and mb_attempt + 1 < ATTEMPTS:
+                        mb_attempt += 1
+                        _retry_cyanrip(status, mb_attempt)
                         continue
                     if rc != 0 and set(stalled) > stalled_before:
                         log.note(
@@ -525,6 +536,25 @@ _QR_ROW = re.compile(r"[ \u2580\u2584\u2588]*[\u2580\u2584\u2588][ \u2580\u2584\
 _RAW_PROGRESS_SECS = 5  # a progress line reaches the raw log at least this often
 STALL_CAP = 3  # stalled tracks per run before the stall guard stops continuing (ADR 0018)
 
+# cyanrip's own internal MusicBrainz query aborts on a 5xx at disc
+# identification — an HTTP call outside skive's door (ADR 0029).
+_CYANRIP_MB_5XX = re.compile(r"MusicBrainz query failed: (5\d\d)")
+
+
+def _mb_shed(text: str) -> int | None:
+    """The 5xx cyanrip's MusicBrainz query died on — its abort text names
+    it — else None. A miss, a stall, or a 4xx never matches."""
+    m = _CYANRIP_MB_5XX.search(text)
+    return int(m.group(1)) if m else None
+
+
+def _retry_cyanrip(status: int, attempt: int) -> None:
+    """One warn event line then the door's gap: the invocation-level face
+    of the MB door's pacing."""
+    gap = GAPS[attempt - 1]
+    ui.warn(f"cyanrip musicbrainz {status} — retry {attempt}/{ATTEMPTS} in {gap} s")
+    time.sleep(gap)
+
 
 def _toc_prepass(
     offset: str, flags: list[str], drive: str | None
@@ -537,7 +567,17 @@ def _toc_prepass(
     failure: guard unarmed, no table."""
     cmd = ["cyanrip", "-I", "-s", offset] + (["-d", drive] if drive else []) + flags
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=300)
+        # A cyanrip 5xx abort is an identification-stage failure — zero tracks
+        # ripped, no state to reconcile — so a bare re-run at the door's pacing
+        # is always safe. A miss or stall prints different text and never retries.
+        mb_attempt = 0
+        while True:
+            result = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=300)
+            status = _mb_shed(result.stdout) if result.returncode != 0 else None
+            if status is None or mb_attempt + 1 >= ATTEMPTS:
+                break
+            mb_attempt += 1
+            _retry_cyanrip(status, mb_attempt)
         durations = parse_track_durations(result.stdout)
         if result.returncode != 0 or not durations:
             return None, result.stdout
@@ -896,7 +936,9 @@ def _metaflac_tag(flac: Path, tag: str) -> str:
 
 def require_online() -> None:
     """Probe MusicBrainz; exit if offline."""
-    request = urllib.request.Request("https://musicbrainz.org/", method="HEAD")
+    request = urllib.request.Request(
+        "https://musicbrainz.org/", method="HEAD", headers={"User-Agent": user_agent()}
+    )
     try:
         with urllib.request.urlopen(request, timeout=5):
             pass
